@@ -33,6 +33,7 @@ public final class ModCatalog {
     private final String loaderVersion;
     private final Map<String, InstalledMod> installed;
     private final Map<String, String> shaCache = new ConcurrentHashMap<>();
+    private volatile boolean shaDirty;
     private final Path approvalsFile;
     private Approvals approvals;
     private String approvalsProblem;
@@ -96,7 +97,11 @@ public final class ModCatalog {
     public Resolver.Resolution resolve(List<String> ids) {
         Resolver r = new Resolver(installed, gameBuild, loaderVersion, this::sha256,
             sha -> approvals == null ? null : approvals.decision(sha));
-        return r.resolve(ids);
+        try {
+            return r.resolve(ids);
+        } finally {
+            flushShaCache(); // once per batch of new hashes, not once per jar
+        }
     }
 
     /** Records approve/deny for jars (keyed by the resolver's jar) and writes the approvals file. */
@@ -127,7 +132,10 @@ public final class ModCatalog {
 
     // ---- jar hashes ------------------------------------------------------------------------------------------------
 
-    /** SHA-256 hex of a file, cached by path, size and time (also on disk); null when unreadable. */
+    /**
+     * SHA-256 hex of a file, cached by path, size and time; null when unreadable. New hashes reach the disk cache on
+     * {@link #flushShaCache} (after each {@link #resolve}); losing them only means hashing those jars again.
+     */
     public String sha256(Path file) {
         String key;
         try {
@@ -144,7 +152,7 @@ public final class ModCatalog {
             for (int n; (n = in.read(buf)) > 0; ) md.update(buf, 0, n);
             String sha = HexFormat.of().formatHex(md.digest());
             shaCache.put(key, sha);
-            saveShaCache();
+            shaDirty = true;
             return sha;
         } catch (Exception e) {
             return null;
@@ -166,14 +174,36 @@ public final class ModCatalog {
         }
     }
 
-    private synchronized void saveShaCache() {
+    /**
+     * Writes the hash cache when hashes were added since the last write, dropping entries whose jar is gone or has
+     * changed (size or time no longer match the key). Written to a temporary file first, then moved over.
+     */
+    synchronized void flushShaCache() {
+        if (!shaDirty) return;
+        shaDirty = false;
+        shaCache.keySet().removeIf(k -> !stillCurrent(k));
         try {
             Files.createDirectories(shaFile().getParent());
             StringBuilder sb = new StringBuilder();
             shaCache.forEach((k, v) -> sb.append(k).append('\t').append(v).append('\n'));
-            Files.writeString(shaFile(), sb.toString(), StandardCharsets.UTF_8);
+            Path tmp = shaFile().resolveSibling("sha256.txt.tmp");
+            Files.writeString(tmp, sb.toString(), StandardCharsets.UTF_8);
+            Files.move(tmp, shaFile(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException | RuntimeException ignored) {
             // no cache
+        }
+    }
+
+    /** A cache key ({@code path|size|millis}) whose file still exists with that size and time. */
+    private static boolean stillCurrent(String key) {
+        int t = key.lastIndexOf('|'), s = t > 0 ? key.lastIndexOf('|', t - 1) : -1;
+        if (s <= 0) return false;
+        try {
+            BasicFileAttributes a = Files.readAttributes(Path.of(key.substring(0, s)), BasicFileAttributes.class);
+            return a.isRegularFile() && Long.parseLong(key.substring(s + 1, t)) == a.size()
+                && Long.parseLong(key.substring(t + 1)) == a.lastModifiedTime().toMillis();
+        } catch (IOException | RuntimeException e) {
+            return false;
         }
     }
 
@@ -220,10 +250,17 @@ public final class ModCatalog {
         Files.writeString(modSetsDir().resolve(safeName(name) + ".txt"), String.join("\n", ids) + "\n", StandardCharsets.UTF_8);
     }
 
-    /** File-name-safe set name: letters, digits, space, dash, underscore, dot. */
+    private static final java.util.regex.Pattern RESERVED =
+        java.util.regex.Pattern.compile("(?i)(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(\\..*)?");
+
+    /**
+     * File-name-safe set name: letters and digits of any script, space, dash, underscore, dot. Names Windows reserves
+     * for devices ({@code con}, {@code nul}, {@code com1}, also with an extension) and names starting with a dot get
+     * a leading underscore.
+     */
     static String safeName(String name) {
-        String s = name == null ? "" : name.trim().replaceAll("[^A-Za-z0-9 ._-]", "_");
-        return s.isEmpty() || s.startsWith(".") ? "_" + s : s;
+        String s = name == null ? "" : name.trim().replaceAll("[^\\p{L}\\p{N} ._-]", "_");
+        return s.isEmpty() || s.startsWith(".") || RESERVED.matcher(s.strip()).matches() ? "_" + s : s;
     }
 
     /** Mods by display name, for the picker. */

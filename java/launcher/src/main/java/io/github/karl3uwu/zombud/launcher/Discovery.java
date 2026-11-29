@@ -1,7 +1,6 @@
 package io.github.karl3uwu.zombud.launcher;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -10,8 +9,10 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 
+import io.github.karl3uwu.zombud.core.ModInfo;
 import io.github.karl3uwu.zombud.core.ModListFile;
 import io.github.karl3uwu.zombud.core.ModPresets;
+import io.github.karl3uwu.zombud.core.ModScanner;
 import io.github.karl3uwu.zombud.core.ServerIni;
 
 /**
@@ -59,10 +60,10 @@ public final class Discovery {
     /** Newest first. */
     public static List<Save> saves(Path userRoot) {
         List<Save> out = new ArrayList<>();
-        for (Path modeDir : dirs(userRoot.resolve("Saves"))) {
+        for (Path modeDir : ModScanner.listDirs(userRoot.resolve("Saves"))) {
             String mode = modeDir.getFileName().toString();
             if (mode.equalsIgnoreCase(MULTIPLAYER)) continue;
-            for (Path save : dirs(modeDir)) {
+            for (Path save : ModScanner.listDirs(modeDir)) {
                 List<String> mods = null;
                 Path modsTxt = save.resolve("mods.txt");
                 if (Files.isRegularFile(modsTxt)) {
@@ -109,7 +110,8 @@ public final class Discovery {
     public static String latestSave(Path userRoot) {
         Path f = userRoot.resolve("latestSave.ini");
         try {
-            List<String> lines = Files.readAllLines(f, StandardCharsets.UTF_8);
+            // UTF-8, else Windows-1252 (a non-ASCII save name may not be UTF-8), as mod.info is read
+            List<String> lines = ModInfo.decode(Files.readAllBytes(f)).lines().toList();
             if (lines.size() >= 2 && !lines.get(0).isBlank() && !lines.get(1).isBlank()) {
                 return lines.get(1).trim() + "/" + lines.get(0).trim();
             }
@@ -143,17 +145,5 @@ public final class Discovery {
             // what we have
         }
         return Instant.ofEpochMilli(best);
-    }
-
-    private static List<Path> dirs(Path dir) {
-        List<Path> out = new ArrayList<>();
-        if (!Files.isDirectory(dir)) return out;
-        try (DirectoryStream<Path> s = Files.newDirectoryStream(dir, Files::isDirectory)) {
-            for (Path p : s) out.add(p);
-        } catch (IOException | RuntimeException ignored) {
-            // unreadable
-        }
-        out.sort(null);
-        return out;
     }
 }

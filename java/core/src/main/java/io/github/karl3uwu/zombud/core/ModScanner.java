@@ -135,7 +135,8 @@ public final class ModScanner {
         }
     }
 
-    static List<Path> listDirs(Path dir) {
+    /** The folders directly in {@code dir}, sorted; empty when it's missing or unreadable. */
+    public static List<Path> listDirs(Path dir) {
         List<Path> out = new ArrayList<>();
         if (dir == null || !Files.isDirectory(dir)) return out;
         try (DirectoryStream<Path> s = Files.newDirectoryStream(dir, Files::isDirectory)) {
@@ -150,6 +151,8 @@ public final class ModScanner {
     /** mod.info texts by path, valid while size and modification time match. */
     public static final class Index {
         private static final int MAGIC = 0x4B524C31; // "KRL1"
+        /** Limits for a cache file: past them it's corrupt (and rebuilt), not a reason to allocate gigabytes. */
+        static final int MAX_ENTRIES = 1 << 20, MAX_TEXT_BYTES = 1 << 20;
         private record Entry(long size, long mtime, String text) {}
 
         private final Map<String, Entry> entries = new HashMap<>();
@@ -178,6 +181,11 @@ public final class ModScanner {
             return e.text();
         }
 
+        /** Entries loaded from the cache file (for tests). */
+        int size() {
+            return entries.size();
+        }
+
         public int hits() {
             return hits;
         }
@@ -193,10 +201,13 @@ public final class ModScanner {
             try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(file)))) {
                 if (in.readInt() != MAGIC) return idx;
                 int n = in.readInt();
+                if (n < 0 || n > MAX_ENTRIES) throw new IOException("corrupt index: " + n + " entries");
                 for (int i = 0; i < n; i++) {
                     String key = in.readUTF();
                     long size = in.readLong(), mtime = in.readLong();
-                    byte[] text = new byte[in.readInt()];
+                    int len = in.readInt();
+                    if (len < 0 || len > MAX_TEXT_BYTES) throw new IOException("corrupt index: text of " + len + " bytes");
+                    byte[] text = new byte[len];
                     in.readFully(text);
                     idx.entries.put(key, new Entry(size, mtime, new String(text, StandardCharsets.UTF_8)));
                 }
@@ -211,15 +222,21 @@ public final class ModScanner {
             Files.createDirectories(file.toAbsolutePath().getParent());
             Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
             try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(tmp)))) {
-                out.writeInt(MAGIC);
-                out.writeInt(used.size());
+                // only what load() accepts back (a huge mod.info is just read again next time)
+                Map<String, byte[]> texts = new LinkedHashMap<>();
                 for (var e : used.entrySet()) {
-                    out.writeUTF(e.getKey());
-                    out.writeLong(e.getValue().size());
-                    out.writeLong(e.getValue().mtime());
                     byte[] text = e.getValue().text().getBytes(StandardCharsets.UTF_8);
-                    out.writeInt(text.length);
-                    out.write(text);
+                    if (text.length <= MAX_TEXT_BYTES && texts.size() < MAX_ENTRIES) texts.put(e.getKey(), text);
+                }
+                out.writeInt(MAGIC);
+                out.writeInt(texts.size());
+                for (var t : texts.entrySet()) {
+                    Entry e = used.get(t.getKey());
+                    out.writeUTF(t.getKey());
+                    out.writeLong(e.size());
+                    out.writeLong(e.mtime());
+                    out.writeInt(t.getValue().length);
+                    out.write(t.getValue());
                 }
             }
             Files.move(tmp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING);

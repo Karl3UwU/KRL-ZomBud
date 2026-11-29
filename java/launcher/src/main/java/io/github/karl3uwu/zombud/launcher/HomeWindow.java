@@ -64,7 +64,8 @@ public final class HomeWindow implements Launcher.Chooser {
                           Path approvalsFile, Launcher.CrashHandler crashHandler) {}
 
     private static final DateTimeFormatter WHEN = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm").withZone(ZoneId.systemDefault());
-    static final String HOME = "home", PACKS = "packs", SAVES = "saves", SERVERS = "servers", MODS = "mods", DETAIL = "detail";
+    static final String HOME = "home", PACKS = "packs", SAVES = "saves", SERVERS = "servers", MODS = "mods", DETAIL = "detail",
+        SETTINGS = "settings";
 
     private final Context ctx;
     private volatile ModCatalog catalog;
@@ -89,6 +90,7 @@ public final class HomeWindow implements Launcher.Chooser {
     private String currentPage = HOME, backPage = HOME;
     private JPanel homeBody, packsBody, savesBody, serversBody;
     private ModBrowser library;
+    private SettingsPage settings;
     private JPanel detailHeader;
     private ModBrowser detailBrowser;
     private Runnable reopenDetail;
@@ -206,6 +208,8 @@ public final class HomeWindow implements Launcher.Chooser {
         pageHost.add(page(savesBody, "Saves", "Your singleplayer worlds, newest first.", true), SAVES);
         pageHost.add(page(serversBody, "Servers", "Servers you host from the game.", true), SERVERS);
         pageHost.add(page(library, "Mods", "Every mod installed for this game build.", false), MODS);
+        settings = new SettingsPage(configFile());
+        pageHost.add(page(settings, "Settings", "Loader settings. Changes are saved at once and apply from the next game start.", true), SETTINGS);
         JPanel detail = new JPanel(new BorderLayout(0, 16));
         detail.setOpaque(false);
         detail.setBorder(BorderFactory.createEmptyBorder(20, 24, 18, 24));
@@ -257,7 +261,8 @@ public final class HomeWindow implements Launcher.Chooser {
         side.setLayout(new BoxLayout(side, BoxLayout.Y_AXIS));
         side.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 0, 0, 1, Theme.LINE),
             BorderFactory.createEmptyBorder(16, 12, 16, 12)));
-        String[][] items = {{HOME, "Home"}, {PACKS, "Mod packs"}, {SAVES, "Saves"}, {SERVERS, "Servers"}, {MODS, "Mods"}};
+        String[][] items = {{HOME, "Home"}, {PACKS, "Mod packs"}, {SAVES, "Saves"}, {SERVERS, "Servers"}, {MODS, "Mods"},
+            {SETTINGS, "Settings"}};
         for (String[] it : items) {
             Widgets.NavItem n = new Widgets.NavItem(it[1]);
             n.addActionListener(e -> showPage(it[0]));
@@ -669,6 +674,7 @@ public final class HomeWindow implements Launcher.Chooser {
             case SAVES -> "Saves";
             case SERVERS -> "Servers";
             case MODS -> "Mods";
+            case SETTINGS -> "Settings";
             default -> "Home";
         };
     }
@@ -910,6 +916,10 @@ public final class HomeWindow implements Launcher.Chooser {
                 .append("</b>&nbsp;&nbsp;<span style='color:").append(Theme.hex(Theme.MUTED)).append("'>")
                 .append(esc(j[1])).append(", sha256 ").append(esc(j[2])).append("...</span><br>");
         }
+        // The launcher can't verify .zbs signatures; the agent does, and in a launcher session it skips a jar whose
+        // signature is invalid unless it was explicitly approved as "Load anyway as unsigned" in the game's dialog.
+        sb.append("<br><span style='color:").append(Theme.hex(Theme.MUTED)).append("'>Signatures are checked when the game "
+            + "starts. A jar whose signature is invalid is not loaded, even if you allow it here.</span>");
         return sb.append("</div></html>").toString();
     }
 
@@ -962,10 +972,8 @@ public final class HomeWindow implements Launcher.Chooser {
         if (ok != JOptionPane.OK_OPTION) return;
         try {
             Path f = save.dir().resolve("mods.txt");
-            ModListFile current = ModListFile.read(f);
-            List<String> left = new ArrayList<>(current.mods());
-            left.remove(entry.id());
-            new ModListFile(left, current.maps()).writeWithBackup(f);
+            // Guarded: refuses to write unless the result is exactly the old list minus this one id.
+            ModListFile.removeMod(f, entry.id());
             ctx.log().log("removed " + entry.id() + " from " + save.key() + " (backup mods.txt.krl-bak)");
             found = Discovery.scan(ctx.userRoot());
             resolveAll();
@@ -1057,6 +1065,19 @@ public final class HomeWindow implements Launcher.Chooser {
 
     ModBrowser previewLibrary() {
         return library;
+    }
+
+    SettingsPage previewSettings() {
+        return settings;
+    }
+
+    /**
+     * The loader's {@code config.json}: next to the approvals file ({@code ~/.krl_zombud/}), where the agent reads it.
+     */
+    Path configFile() {
+        Path approvals = ctx.approvalsFile();
+        return approvals != null ? approvals.resolveSibling(io.github.karl3uwu.zombud.core.LoaderConfig.FILE_NAME)
+            : io.github.karl3uwu.zombud.core.LoaderConfig.defaultFile(Path.of(System.getProperty("user.home")));
     }
 
     /** The first card on the current page, to show its hover look. */

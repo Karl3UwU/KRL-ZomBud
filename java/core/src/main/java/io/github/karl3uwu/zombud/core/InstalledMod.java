@@ -45,25 +45,41 @@ public record InstalledMod(String id, ModInfo info, Path folder, Path dir, Path 
         return null;
     }
 
-    /** The icon file, else the first poster that exists (the game's list shows the poster when there's no icon). */
+    /**
+     * The icon file, else the first poster that exists (the game's list shows the poster when there's no icon).
+     * Looked up once per mod (the launcher asks on every paint); see {@link #images}.
+     */
     public Path iconFile() {
-        Path icon = asset(info.icon());
-        if (icon != null) return icon;
-        for (String p : info.posters()) {
-            Path f = asset(p);
-            if (f != null) return f;
-        }
-        return null;
+        return images().icon();
     }
 
-    /** Poster files that exist, in mod.info order. */
+    /** Poster files that exist, in mod.info order (looked up once per mod, like {@link #iconFile}). */
     public java.util.List<Path> posterFiles() {
-        java.util.List<Path> out = new java.util.ArrayList<>();
+        return images().posters();
+    }
+
+    private record Images(Path icon, java.util.List<Path> posters) {}
+
+    /**
+     * Image lookups by mod. Records compare by value, so an equal mod (same folders and mod.info) shares the entry;
+     * weak keys let it go with the mod. Computed outside the lock: two threads may both look, one result is kept.
+     */
+    private static final java.util.Map<InstalledMod, Images> IMAGES =
+        java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
+    private Images images() {
+        Images got = IMAGES.get(this);
+        if (got != null) return got;
+        java.util.List<Path> posters = new java.util.ArrayList<>();
         for (String p : info.posters()) {
             Path f = asset(p);
-            if (f != null && !out.contains(f)) out.add(f);
+            if (f != null && !posters.contains(f)) posters.add(f);
         }
-        return out;
+        Path icon = asset(info.icon());
+        if (icon == null && !posters.isEmpty()) icon = posters.get(0);
+        Images computed = new Images(icon, java.util.List.copyOf(posters));
+        Images prev = IMAGES.putIfAbsent(this, computed);
+        return prev != null ? prev : computed;
     }
 
     /** Laid out for Build 42 (a version folder or {@code common}), not a flat Build 41 mod. */

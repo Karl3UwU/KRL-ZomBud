@@ -76,6 +76,10 @@ public final class UiPreview {
         });
         render(root[0], w, h, out.resolve("mods.png"), null);
 
+        // settings (its config.json is the temp KRL folder's, next to the temp approvals file)
+        SwingUtilities.invokeAndWait(() -> home.showPage(HomeWindow.SETTINGS));
+        render(root[0], w, h, out.resolve("settings.png"), null);
+
         HomeWindow off = new HomeWindow(ctx);
         SwingUtilities.invokeAndWait(() -> root[0] = off.preview("KRLZomBud.jar was not found next to the launcher", false));
         render(root[0], w, h, out.resolve("home-modded-off.png"), null);

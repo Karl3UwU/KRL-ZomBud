@@ -174,10 +174,10 @@ final class Widgets {
             text.setOpaque(false);
             text.setLayout(new BoxLayout(text, BoxLayout.Y_AXIS));
             text.setBorder(BorderFactory.createEmptyBorder(10, 14, 0, 14));
-            JLabel t = new JLabel(title);
+            JLabel t = plain(title);
             t.setFont(Theme.font(t, Font.BOLD, 14.5f));
             t.setForeground(Theme.BONE);
-            JLabel s = new JLabel(subtitle);
+            JLabel s = plain(subtitle);
             s.setFont(Theme.font(s, Font.PLAIN, 12f));
             s.setForeground(Theme.MUTED);
             text.add(t);
@@ -188,7 +188,9 @@ final class Widgets {
             JPanel foot = new JPanel(new BorderLayout());
             foot.setOpaque(false);
             foot.setBorder(BorderFactory.createEmptyBorder(10, 14, 0, 12));
-            JLabel st = new JLabel(statusWord, Theme.dot(status), SwingConstants.LEFT);
+            JLabel st = plain(statusWord);
+            st.setIcon(Theme.dot(status));
+            st.setHorizontalAlignment(SwingConstants.LEFT);
             st.setIconTextGap(7);
             st.setFont(Theme.font(st, Font.PLAIN, 12f));
             st.setForeground(Theme.MUTED);
@@ -330,9 +332,21 @@ final class Widgets {
 
     // ---- links -----------------------------------------------------------------------------------------------------
 
-    /** A text link in Moss, underlined under the mouse. */
+    /**
+     * A label that shows its text as is, never as HTML: for text from mods, saves and other files ({@code <html>} at
+     * its start would otherwise be rendered, images and all). The property is set before the text, as Swing reads it
+     * when the text is set.
+     */
+    static JLabel plain(String text) {
+        JLabel l = new JLabel();
+        l.putClientProperty("html.disable", Boolean.TRUE);
+        l.setText(text);
+        return l;
+    }
+
+    /** A text link in Moss, underlined under the mouse (plain text, see {@link #plain}). */
     static JLabel link(String text, Runnable action) {
-        JLabel l = new JLabel(text);
+        JLabel l = plain(text);
         l.setForeground(Theme.MOSS);
         l.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
         Font plain = Theme.font(l, Font.PLAIN, 12.5f);

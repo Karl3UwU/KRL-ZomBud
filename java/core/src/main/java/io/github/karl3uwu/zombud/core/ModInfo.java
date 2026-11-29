@@ -55,8 +55,8 @@ public record ModInfo(
         return parse(decode(bytes));
     }
 
-    /** UTF-8, else Windows-1252 (old mods). A BOM is dropped. */
-    static String decode(byte[] bytes) {
+    /** UTF-8, else Windows-1252 (old mods and other game text files). A BOM is dropped. */
+    public static String decode(byte[] bytes) {
         String s;
         try {
             s = StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
@@ -99,7 +99,12 @@ public record ModInfo(
                 default -> {
                     Matcher m = INDEXED.matcher(key);
                     if (!m.matches()) break;
-                    int idx = m.group(2).isEmpty() ? 0 : Integer.parseInt(m.group(2));
+                    int idx;
+                    try {
+                        idx = m.group(2).isEmpty() ? 0 : Integer.parseInt(m.group(2));
+                    } catch (NumberFormatException tooBig) {
+                        break; // an index past int range: skip this key, keep the mod
+                    }
                     String[] j = jars.computeIfAbsent(idx, k -> new String[3]);
                     switch (m.group(1)) {
                         case "javajarfile" -> { if (j[0] == null && value.endsWith(".jar")) j[0] = value; }
@@ -156,7 +161,8 @@ public record ModInfo(
         }
     }
 
-    private static String blankToNull(String s) {
+    /** Trimmed, or null when null or blank (shared by core's parsers). */
+    static String blankToNull(String s) {
         return s == null || s.isBlank() ? null : s.trim();
     }
 }

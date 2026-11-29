@@ -124,13 +124,15 @@ final class ModPicker {
                 setIcon(ModImages.icon(m, m.displayName(), 24, table::repaint));
                 setIconTextGap(10);
                 setText(favorites.contains(m.id()) ? "<html>" + HomeWindow.esc(m.displayName()) + "&nbsp;&nbsp;<span style='color:"
-                    + Theme.hex(Theme.HAZARD) + "'>★</span></html>" : m.displayName());
+                    + Theme.hex(Theme.HAZARD) + "'>★</span></html>" : "<html>" + HomeWindow.esc(m.displayName()) + "</html>");
                 setForeground(Theme.BONE);
                 setBackground(Widgets.rowBackground(t, row, sel));
                 return this;
             }
         };
         DefaultTableCellRenderer muted = new DefaultTableCellRenderer() {
+            { putClientProperty("html.disable", Boolean.TRUE); } // ids come from mod.info
+
             @Override
             public Component getTableCellRendererComponent(JTable t, Object v, boolean sel, boolean focus, int row, int col) {
                 super.getTableCellRendererComponent(t, v, sel, false, row, col);
