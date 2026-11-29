@@ -174,32 +174,14 @@ public final class SessionLoader {
                 }
                 WorkshopItemID wsId = m.workshopId() != null ? new WorkshopItemID(m.workshopId()) : null;
                 ZBSVerifier.CheckResult zbs = ModApprovals.zbsCheck(jar, hash, wsId, zbsCtx);
-                ModApprovals.SignatureGate gate = ModApprovals.signatureGate(zbs);
-                if (gate == ModApprovals.SignatureGate.BLOCKED) {
-                    skip(lc, m, j, Kind.SIGNATURE_BLOCKED, zbs.blockReason()
-                        + (ModApprovals.zbsInvalidSignature(zbs) ? " (block_invalid_signatures is on)" : ""));
+                Refusal refusal = sessionGate(zbs, ModApprovals.signatureGate(zbs), decisions, hash, lc.jarPolicy);
+                if (refusal != null) {
+                    skip(lc, m, j, refusal.kind(), refusal.why());
                     continue;
                 }
-                if (gate == ModApprovals.SignatureGate.INVALID_NEEDS_EXPLICIT) {
-                    // Session mode has no prompt, so an invalid signature loads only when this exact jar was
-                    // explicitly approved as "load anyway as unsigned" before (in the game's approval dialog).
-                    // A plain approval, allow-all and trusted authors do not count.
-                    if (!decisions.isLoadAsUnsigned(hash)) {
-                        skip(lc, m, j, Kind.SIGNATURE_BLOCKED, zbs.blockReason()
-                            + " (the signature is invalid; it loads only after an explicit \"Load anyway as unsigned\""
-                            + " in the game's approval dialog)");
-                        continue;
-                    }
+                if (ModApprovals.signatureGate(zbs) == ModApprovals.SignatureGate.INVALID_NEEDS_EXPLICIT) {
                     Logger.warn("Session mode: loading " + j.jar() + " with an INVALID signature as unsigned (explicitly"
                         + " approved as \"Load anyway as unsigned\" for sha256 " + hash + ")");
-                }
-                boolean approved = gate == ModApprovals.SignatureGate.INVALID_NEEDS_EXPLICIT
-                    || Boolean.TRUE.equals(decisions.get(hash))
-                    || ModApprovals.POLICY_ALLOW_ALL.equals(lc.jarPolicy)
-                    || (zbs.flags().hasAll(ModFlags.MF_SIGNED, ModFlags.MF_VALID) && ModApprovals.isAuthorTrusted(zbs.sid()));
-                if (!approved) {
-                    skip(lc, m, j, Kind.NOT_APPROVED, "needs approval in the launcher");
-                    continue;
                 }
 
                 Path canonical;
@@ -219,6 +201,33 @@ public final class SessionLoader {
             }
         }
         Logger.info("Session mode: " + lc.sessionJars.size() + " Java jar(s) loaded at premain");
+    }
+
+    /** Why a session jar is not loaded. */
+    record Refusal(Kind kind, String why) {}
+
+    /**
+     * The signature and approval rules for one session jar whose hash already matched: null when it may load.
+     * Session mode has no prompt, so an invalid signature (with {@code block_invalid_signatures} off) loads only
+     * when this exact jar was explicitly approved as "Load anyway as unsigned" before, in the launcher's or the
+     * game's approval dialog ({@code load_as_unsigned: true}). A plain approval, allow-all and trusted authors do
+     * not count for it.
+     */
+    static Refusal sessionGate(ZBSVerifier.CheckResult zbs, ModApprovals.SignatureGate gate, JarDecisionTable decisions,
+                               String hash, String jarPolicy) {
+        if (gate == ModApprovals.SignatureGate.BLOCKED) {
+            return new Refusal(Kind.SIGNATURE_BLOCKED, zbs.blockReason()
+                + (ModApprovals.zbsInvalidSignature(zbs) ? " (block_invalid_signatures is on)" : ""));
+        }
+        if (gate == ModApprovals.SignatureGate.INVALID_NEEDS_EXPLICIT) {
+            return decisions.isLoadAsUnsigned(hash) ? null : new Refusal(Kind.SIGNATURE_BLOCKED, zbs.blockReason()
+                + " (the signature is invalid; it loads only after an explicit \"Load anyway as unsigned\""
+                + " in the launcher's or the game's approval dialog)");
+        }
+        boolean approved = Boolean.TRUE.equals(decisions.get(hash))
+            || ModApprovals.POLICY_ALLOW_ALL.equals(jarPolicy)
+            || (zbs.flags().hasAll(ModFlags.MF_SIGNED, ModFlags.MF_VALID) && ModApprovals.isAuthorTrusted(zbs.sid()));
+        return approved ? null : new Refusal(Kind.NOT_APPROVED, "needs approval in the launcher");
     }
 
     private static void skip(LoaderContext lc, Session.Mod m, Session.JavaJar j, Kind kind, String why) {

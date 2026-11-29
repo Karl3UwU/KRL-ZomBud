@@ -47,6 +47,20 @@ class LoaderConfigTest {
     }
 
     @Test
+    void devtools_defaultsOff_andIsKeptNextToTheOtherKeys() throws IOException {
+        Path f = tmp.resolve("config.json");
+        Files.writeString(f, "{\n  \"block_invalid_signatures\": true\n}\n");
+        LoaderConfig c = LoaderConfig.load(f);
+        assertFalse(c.devtools());
+        c.setDevtools(true);
+        c.save();
+        LoaderConfig back = LoaderConfig.load(f);
+        assertTrue(back.devtools());
+        assertTrue(back.blockInvalidSignatures(), "other keys stay");
+        assertEquals(true, Json.parseObject(Files.readString(f)).get(LoaderConfig.DEVTOOLS));
+    }
+
+    @Test
     void unreadableFile_isRefused_neverOverwritten() throws IOException {
         Path f = tmp.resolve("config.json");
         Files.writeString(f, "{ not json");

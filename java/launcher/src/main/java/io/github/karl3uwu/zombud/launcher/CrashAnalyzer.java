@@ -102,6 +102,45 @@ public final class CrashAnalyzer {
         }
     }
 
+    /** console.txt's first line: {@code LOG  : General      f:0> 29-11-2026 06:30:11} (local time, when the run began). */
+    private static final Pattern CONSOLE_START = Pattern.compile("(\\d{2})-(\\d{2})-(\\d{4}) (\\d{2}):(\\d{2}):(\\d{2})");
+    /** The game writes console.txt's first line about when the agent writes {@code premain}; allow for a slow start. */
+    static final long LATER_RUN_SLACK_SECONDS = 60;
+
+    /**
+     * True when {@code consoleTxt} belongs to a game run that began after the session's stage file was last written
+     * (a later vanilla or non-launcher run rewrote it), so its trace would blame the wrong session. Uses the run's start
+     * time from console.txt's first line, not the file's modification time: console.txt keeps being written long
+     * after the last stage marker of the same run. False when either file or the start time can't be read.
+     */
+    static boolean consoleFromLaterRun(Path consoleTxt, Path stageFile) {
+        Instant start = consoleStart(consoleTxt, java.time.ZoneId.systemDefault());
+        if (start == null || stageFile == null) return false;
+        try {
+            Instant stage = Files.getLastModifiedTime(stageFile).toInstant();
+            return start.isAfter(stage.plusSeconds(LATER_RUN_SLACK_SECONDS));
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** When the game run that wrote {@code consoleTxt} began (its first line), or null. */
+    static Instant consoleStart(Path consoleTxt, java.time.ZoneId zone) {
+        if (consoleTxt == null || !Files.isRegularFile(consoleTxt)) return null;
+        try (RandomAccessFile f = new RandomAccessFile(consoleTxt.toFile(), "r")) {
+            byte[] b = new byte[(int) Math.min(f.length(), 512)];
+            f.readFully(b);
+            String first = new String(b, StandardCharsets.UTF_8).split("\\r?\\n", 2)[0];
+            Matcher m = CONSOLE_START.matcher(first);
+            if (!m.find()) return null;
+            return java.time.LocalDateTime.of(Integer.parseInt(m.group(3)), Integer.parseInt(m.group(2)),
+                Integer.parseInt(m.group(1)), Integer.parseInt(m.group(4)), Integer.parseInt(m.group(5)),
+                Integer.parseInt(m.group(6))).atZone(zone).toInstant();
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
     static List<String> firstTrace(List<String> lines) {
         for (int i = 0; i < lines.size(); i++) {
             List<String> t = traceAt(lines, i);

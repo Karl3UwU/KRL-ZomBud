@@ -21,11 +21,12 @@ class ModdedEnvironmentTest {
         base.put("SteamAppId", "108600");
         Map<String, String> env = ModdedEnvironment.build(base, JRE_BIN, AGENT, SESSION);
 
-        assertEquals("-javaagent:\"" + AGENT + "\" -Dkrl.session=\"" + SESSION + "\"", env.get("JAVA_TOOL_OPTIONS"));
+        assertEquals("-javaagent:\"" + AGENT + "\"", env.get("JAVA_TOOL_OPTIONS"));
+        assertEquals(SESSION.toString(), env.get("KRL_SESSION"), "session in its own variable (Unicode-safe)");
         assertEquals(JRE_BIN + File.pathSeparator + "C:\\jdk-21\\bin;C:\\Windows", env.get("Path"));
         assertFalse(env.containsKey("PATH"), "existing Path key reused, no duplicate");
         assertEquals("108600", env.get("SteamAppId"), "Steam's variables are kept");
-        assertEquals(3, env.size());
+        assertEquals(4, env.size());
     }
 
     @Test
@@ -44,7 +45,22 @@ class ModdedEnvironmentTest {
     @Test
     void existingJavaToolOptionsAreKeptAfterOurs() {
         Map<String, String> env = ModdedEnvironment.build(Map.of("java_tool_options", " -Xss2m "), JRE_BIN, AGENT, SESSION);
-        assertEquals("-javaagent:\"" + AGENT + "\" -Dkrl.session=\"" + SESSION + "\" -Xss2m", env.get("java_tool_options"));
+        assertEquals("-javaagent:\"" + AGENT + "\" -Xss2m", env.get("java_tool_options"));
         assertFalse(env.containsKey("JAVA_TOOL_OPTIONS"));
+    }
+
+    @Test
+    void existingKrlSessionIsReplacedNotDuplicated() {
+        Map<String, String> env = ModdedEnvironment.build(Map.of("krl_session", "C:\\old.json"), JRE_BIN, AGENT, SESSION);
+        assertEquals(SESSION.toString(), env.get("krl_session"));
+        assertFalse(env.containsKey("KRL_SESSION"));
+    }
+
+    @Test
+    void nonAsciiSessionPathIsPassedUnchanged() {
+        Path session = Path.of("C:/Users/\u0422\u0435\u0441\u0442-\u6d4b\u8bd5/Zomboid/KRL/sessions/s1.json");
+        Map<String, String> env = ModdedEnvironment.build(Map.of(), JRE_BIN, AGENT, session);
+        assertEquals(session.toString(), env.get("KRL_SESSION"));
+        assertFalse(env.get("JAVA_TOOL_OPTIONS").contains("krl.session"), env.get("JAVA_TOOL_OPTIONS"));
     }
 }

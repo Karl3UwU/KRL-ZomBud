@@ -16,9 +16,14 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 import io.github.karl3uwu.zombud.core.Approvals;
+import io.github.karl3uwu.zombud.core.AuthorRegistry;
 import io.github.karl3uwu.zombud.core.InstalledMod;
+import io.github.karl3uwu.zombud.core.LoaderConfig;
 import io.github.karl3uwu.zombud.core.ModScanner;
 import io.github.karl3uwu.zombud.core.Resolver;
+import io.github.karl3uwu.zombud.core.SigLog;
+import io.github.karl3uwu.zombud.core.VerifiedKeyCache;
+import io.github.karl3uwu.zombud.core.ZbsVerifier;
 
 /**
  * Installed mods, jar hashes, approvals and saved mod sets: everything the launcher needs to turn a mod list into a
@@ -37,6 +42,7 @@ public final class ModCatalog {
     private final Path approvalsFile;
     private Approvals approvals;
     private String approvalsProblem;
+    private volatile JarSignatures signatures;
 
     private ModCatalog(Path krlDir, String gameBuild, String loaderVersion, Map<String, InstalledMod> installed, Path approvalsFile) {
         this.krlDir = krlDir;
@@ -46,6 +52,38 @@ public final class ModCatalog {
         this.approvalsFile = approvalsFile;
         loadShaCache();
         reloadApprovals();
+        // the loader's files live together in ~/.krl_zombud: approvals, config.json, verified_author_keys.json
+        this.signatures = approvalsFile != null
+            ? JarSignatures.standard(approvalsFile.resolveSibling(VerifiedKeyCache.FILE_NAME), null)
+            : JarSignatures.offline(AuthorRegistry.bundled(JarSignatures.class, SigLog.NONE), ZbsVerifier.KeyCache.NONE);
+    }
+
+    /** Replaces the signature checker (tests: no network). */
+    void setSignatures(JarSignatures signatures) {
+        this.signatures = signatures;
+    }
+
+    /**
+     * {@code block_invalid_signatures} from the loader's {@code config.json} next to the approvals file. False when
+     * missing or unreadable (the agent then uses its own default too, and still re-checks every jar in the game).
+     */
+    public boolean blockInvalidSignatures() {
+        if (approvalsFile == null) return false;
+        try {
+            return LoaderConfig.load(approvalsFile.resolveSibling(LoaderConfig.FILE_NAME)).blockInvalidSignatures();
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Checks the {@code .zbs} signatures of the resolution's Java jars, so the next {@link #resolve} knows which are
+     * invalid. May use the network (bounded by a hard deadline): call it off the EDT.
+     */
+    public void verifySignatures(Resolver.Resolution res) {
+        List<Resolver.Jar> jars = new ArrayList<>();
+        for (Resolver.Entry e : res.entries()) jars.addAll(e.jars());
+        signatures.verifyAll(jars);
     }
 
     /** Scans the mod folders (mod.info texts cached in {@code <KRL>\cache\mod-index.bin}). */
@@ -95,8 +133,11 @@ public final class ModCatalog {
     }
 
     public Resolver.Resolution resolve(List<String> ids) {
+        Approvals a = approvals;
+        JarSignatures sigs = signatures;
         Resolver r = new Resolver(installed, gameBuild, loaderVersion, this::sha256,
-            sha -> approvals == null ? null : approvals.decision(sha));
+            sha -> a == null ? null : a.decision(sha),
+            new Resolver.Signatures(sigs::lookup, sha -> a != null && a.loadAsUnsigned(sha), blockInvalidSignatures()));
         try {
             return r.resolve(ids);
         } finally {
@@ -114,6 +155,35 @@ public final class ModCatalog {
             approvals.decide(id, ws, j.sha256(), allow);
         }
         approvals.save();
+    }
+
+    /**
+     * Writes what the approval prompt decided: plain allows and denies, and the explicit "Load anyway as unsigned"
+     * allows ({@code load_as_unsigned: true}) for jars whose signature is invalid. Nothing to write: no file change.
+     */
+    public void apply(Resolver.Resolution res, ApprovalPrompt.Outcome outcome) throws IOException {
+        if (outcome.isEmpty()) return;
+        if (approvals == null) throw new IOException("approvals file can't be changed: " + approvalsProblem);
+        for (Resolver.Jar j : outcome.allow()) approvals.decide(ownerId(res, j), ownerWorkshopId(res, j), j.sha256(), true);
+        for (Resolver.Jar j : outcome.deny()) approvals.decide(ownerId(res, j), ownerWorkshopId(res, j), j.sha256(), false);
+        for (Resolver.Jar j : outcome.loadAsUnsigned()) {
+            approvals.decideLoadAsUnsigned(ownerId(res, j), ownerWorkshopId(res, j), j.sha256());
+        }
+        approvals.save();
+    }
+
+    private static Resolver.Entry owner(Resolver.Resolution res, Resolver.Jar j) {
+        return res.entries().stream().filter(e -> e.jars().contains(j)).findFirst().orElse(null);
+    }
+
+    private static String ownerId(Resolver.Resolution res, Resolver.Jar j) {
+        Resolver.Entry o = owner(res, j);
+        return o != null ? o.id() : j.pkg();
+    }
+
+    private static Long ownerWorkshopId(Resolver.Resolution res, Resolver.Jar j) {
+        Resolver.Entry o = owner(res, j);
+        return o != null && o.mod() != null ? o.mod().workshopId() : null;
     }
 
     /** The launch for a resolved list: installed mods only, approved jars only. */

@@ -158,7 +158,7 @@ func TestDetectPZPathLegacyFallback(t *testing.T) {
 	}
 }
 
-func TestStripZombieBuddyLaunchOptions(t *testing.T) {
+func TestStripAgentLaunchOptions(t *testing.T) {
 	tests := []struct {
 		name    string
 		input   string
@@ -217,9 +217,9 @@ func TestStripZombieBuddyLaunchOptions(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, changed := stripZombieBuddyLaunchOptions(tt.input)
+			got, changed := stripAgentLaunchOptions(tt.input)
 			if got != tt.want {
-				t.Fatalf("stripZombieBuddyLaunchOptions(%q) = %q, want %q", tt.input, got, tt.want)
+				t.Fatalf("stripAgentLaunchOptions(%q) = %q, want %q", tt.input, got, tt.want)
 			}
 			if changed != tt.changed {
 				t.Fatalf("changed = %v, want %v", changed, tt.changed)
@@ -373,7 +373,7 @@ func lineRange(start int, count int) string {
 	return fmt.Sprintf("%d,%d", start, count)
 }
 
-func TestAddZombieBuddyLaunchOptions(t *testing.T) {
+func TestAddAgentLaunchOptions(t *testing.T) {
 	tests := []struct {
 		name  string
 		input string
@@ -388,11 +388,11 @@ func TestAddZombieBuddyLaunchOptions(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := addZombieBuddyLaunchOptions(tt.input)
+			got := addAgentLaunchOptions(tt.input)
 			if got != tt.want {
-				t.Fatalf("addZombieBuddyLaunchOptions(%q) = %q, want %q", tt.input, got, tt.want)
+				t.Fatalf("addAgentLaunchOptions(%q) = %q, want %q", tt.input, got, tt.want)
 			}
-			stripped, changed := stripZombieBuddyLaunchOptions(got)
+			stripped, changed := stripAgentLaunchOptions(got)
 			if !changed || stripped != strings.Join(strings.Fields(tt.input), " ") {
 				t.Fatalf("strip(%q) = %q, %v; want %q", got, stripped, changed, strings.Join(strings.Fields(tt.input), " "))
 			}
@@ -409,7 +409,7 @@ func TestPatchVDFPreservesLaunchOptions(t *testing.T) {
 	if err := os.WriteFile(path, []byte(vdfText), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := manualPatchVDF(path, "", addZombieBuddyLaunchOptions(`-cachedir="G:\Some Dir" -debug`)); err != nil {
+	if _, err := editVDFLaunchOptions(path, installAgentLaunchOptions); err != nil {
 		t.Fatal(err)
 	}
 	got, err := readPZLaunchOptions(path)

@@ -32,6 +32,7 @@ cd java
 .\gradlew test_sessions                      # session-mode agent tests
 .\gradlew :launcher:test :launcher:jar       # the launcher (no game needed) -> java\launcher\build\libs\
 .\gradlew :core:test                         # krl-core, shared by agent and launcher (no game needed)
+.\gradlew :devtools:devtoolsMod              # KRL DevTools mod folder -> java\devtools\build\mod\KRLDevTools
 .\gradlew :launcher:uiPreview                # paints the launcher screens to PNGs, no window (see Launcher.md, Look)
 ```
 

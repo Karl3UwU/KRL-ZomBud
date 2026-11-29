@@ -70,14 +70,46 @@ public final class ModScanner {
         Path commonDir = Files.isDirectory(common) ? common : null;
         Path version = bestVersionDir(folder, gameBuild);
         Path dir = version != null ? version : commonDir != null ? commonDir : folder;
-        ModInfo info = readInfo(dir.resolve("mod.info"), index);
-        if ((info == null || info.id() == null) && commonDir != null && dir != commonDir) {
-            info = readInfo(commonDir.resolve("mod.info"), index);
-        }
+        Chosen chosen = chooseModInfo(dir, commonDir, index);
+        ModInfo info = chosen == null ? null : chosen.info();
         if (info == null || info.id() == null) return null;
         return new InstalledMod(info.id(), info, folder.toAbsolutePath().normalize(), dir.toAbsolutePath().normalize(),
             commonDir == null ? null : commonDir.toAbsolutePath().normalize(),
             version == null ? null : version.getFileName().toString(), workshopIdOf(folder), source);
+    }
+
+    /** A mod.info file and what it says. */
+    public record Chosen(Path file, ModInfo info) {}
+
+    /**
+     * The mod.info that applies to a mod, as the game picks it: the one in {@code dir} (the version folder, else
+     * {@code common}, else the mod folder) when it has an id, else the one in {@code commonDir}. When neither has an
+     * id, the first that exists (callers that need an id check it). Null when there is none. {@code commonDir} may
+     * be null or the same as {@code dir}; {@code index} may be null. Shared by the launcher and the agent.
+     */
+    public static Chosen chooseModInfo(Path dir, Path commonDir, Index index) {
+        Path dirFile = dir == null ? null : dir.resolve("mod.info");
+        ModInfo v = dirFile == null ? null : readInfo(dirFile, index);
+        if (v != null && v.id() != null) return new Chosen(dirFile, v);
+        Path commonFile = commonDir == null || commonDir.equals(dir) ? null : commonDir.resolve("mod.info");
+        ModInfo c = commonFile == null ? null : readInfo(commonFile, index);
+        if (c != null && c.id() != null) return new Chosen(commonFile, c);
+        if (v != null) return new Chosen(dirFile, v);
+        return c != null ? new Chosen(commonFile, c) : null;
+    }
+
+    /**
+     * Where a {@code javaJarFile} path points: in {@code dir} (the folder the game uses for this build, whichever
+     * folder the mod.info came from) when the file is there, else in {@code commonDir} when it is there, else the
+     * {@code dir} path (missing).
+     */
+    public static Path resolveJar(Path dir, Path commonDir, String relative) {
+        Path p = dir.resolve(relative).normalize();
+        if (!Files.isRegularFile(p) && commonDir != null) {
+            Path c = commonDir.resolve(relative).normalize();
+            if (Files.isRegularFile(c)) return c;
+        }
+        return p;
     }
 
     private static ModInfo readInfo(Path file, Index index) {

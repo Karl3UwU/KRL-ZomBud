@@ -193,15 +193,32 @@ This is equivalent to:
 
 ---
 
-### experimental
+### devtools
 
-Enables experimental patches. This is a flag parameter (no value needed).
+Lets the **KRL DevTools** mod (mod id `KRLDevTools`, the former experimental patches) use `DevAccess`: the agent's
+`Instrumentation` (needed for `KRLZomBud.Watches`) and a read-only view of these arguments (needed for
+`lua_server_port`, `lua_server_host`, `lua_task_timeout`, `lua_init_script` and `window_title`, which KRL DevTools
+reads). No other mod gets this access. See [SecurityModel.md](SecurityModel.md#developer-access-devaccess).
 
-**Example:**
+| Value | Description |
+|-------|-------------|
+| `false` | (default) `DevAccess` refuses every caller. KRL DevTools still loads, but the tools listed above are off. |
+| `true` | `DevAccess` answers the KRL DevTools mod only. Each grant is logged once. |
+
+You can also set `"devtools": true` in `~/.krl_zombud/config.json`, or tick "Allow the KRL DevTools mod developer
+access" on the launcher's **Settings** page; either one being `true` turns it on. It is read once at game start.
 
 ```
--javaagent:KRLZomBud.jar=experimental --
+-javaagent:KRLZomBud.jar=devtools=true,lua_server_port=random --
 ```
+
+---
+
+### experimental (removed)
+
+The experimental patches are no longer inside `KRLZomBud.jar`. They are the separate **KRL DevTools** mod (mod id
+`KRLDevTools`): enable it like any other mod and start the game with `devtools=true`. The `experimental` flag does
+nothing now except log a warning that says so.
 
 ---
 
@@ -260,7 +277,7 @@ Multiple parameters can be combined with commas:
 Windows example:
 
 ```
--agentlib:zbNative=verbosity=2,experimental --
+-agentlib:zbNative=verbosity=2,devtools=true --
 ```
 
 ---

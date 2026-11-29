@@ -165,4 +165,29 @@ class CrashAnalyzerTest {
         h.record("3", r, late);
         assertFalse(h.suggestSafeMode(r), "it got past the menu");
     }
+
+    @Test
+    void aConsoleFromALaterRunIsRecognizedByItsFirstLine() throws Exception {
+        java.time.ZoneId zone = java.time.ZoneId.systemDefault();
+        java.time.format.DateTimeFormatter f = java.time.format.DateTimeFormatter.ofPattern("dd-MM-yyyy HH:mm:ss").withZone(zone);
+        Path stage = Files.writeString(tmp.resolve("s.stage"), "x premain\n");
+        Instant stageTime = Instant.parse("2026-11-29T04:31:56Z");
+        Files.setLastModifiedTime(stage, FileTime.from(stageTime));
+
+        Files.writeString(console, "LOG  : General      f:0> " + f.format(stageTime.minusSeconds(100)) + "\nlater lines\n");
+        assertEquals(stageTime.minusSeconds(100), CrashAnalyzer.consoleStart(console, zone));
+        Files.setLastModifiedTime(console, FileTime.from(stageTime.plusSeconds(3600)));
+        assertFalse(CrashAnalyzer.consoleFromLaterRun(console, stage), "same run: written long after the last stage marker");
+
+        Files.writeString(console, "LOG  : General      f:0> " + f.format(stageTime.plusSeconds(30)) + "\n");
+        assertFalse(CrashAnalyzer.consoleFromLaterRun(console, stage), "within the slack: the same run's slow start");
+
+        Files.writeString(console, "LOG  : General      f:0> " + f.format(stageTime.plusSeconds(600)) + "\n");
+        assertTrue(CrashAnalyzer.consoleFromLaterRun(console, stage), "began after the session ended");
+
+        assertFalse(CrashAnalyzer.consoleFromLaterRun(console, tmp.resolve("missing.stage")), "no stage file: can't tell");
+        Files.writeString(console, "no date here\n");
+        assertFalse(CrashAnalyzer.consoleFromLaterRun(console, stage), "no start time: can't tell");
+        assertFalse(CrashAnalyzer.consoleFromLaterRun(tmp.resolve("none.txt"), stage));
+    }
 }

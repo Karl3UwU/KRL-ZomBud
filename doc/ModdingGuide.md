@@ -479,6 +479,29 @@ Add the `JavaModZBS:...` string to your Steam profile summary (one-time setup). 
 
 ---
 
+## Loader internals and DevAccess
+
+Mods use the `io.github.karl3uwu.zombud.api` package. Read-only facts about the game are in `api.Env`
+(`cacheDir()`, `isClient()`, `isServer()`, `isHiRes()`). The loader's `Instrumentation` and its agent arguments are
+not available to mods: `Loader.getInstrumentation()`, `LoaderContext.instrumentation()` and `Agent.arguments()` are
+not public any more, and the config directory is fixed at game start.
+
+The one exception is the KRL DevTools mod (mod id `KRLDevTools`, built from `java/devtools`), which gets them through
+`api.DevAccess`:
+
+```java
+Instrumentation inst = DevAccess.instrumentation();   // SecurityException unless allowed
+Map<String, String> args = DevAccess.arguments();     // read-only
+boolean on = DevAccess.isEnabled();                   // any mod may ask; grants nothing
+```
+
+Both getters throw `SecurityException` unless the user started the game with `devtools=true` (or set it in
+`config.json` / the launcher's Settings page) **and** the calling class comes from the `KRLDevTools` mod's jar. Call
+them from the mod's own classes, not from `@Patch` advice: advice is copied into the game class, which then counts as
+the caller. Don't hand the results to other mods. See [SecurityModel.md](SecurityModel.md#developer-access-devaccess).
+
+---
+
 ## Tips
 
 - **Package naming**: Use a unique package name to avoid conflicts (e.g., `com.yourname.yourmod`)

@@ -17,6 +17,8 @@ public final class LoaderConfig {
     public static final String FILE_NAME = "config.json";
     /** true: jars with an invalid .zbs signature are always blocked (no "load anyway as unsigned" choice). */
     public static final String BLOCK_INVALID_SIGNATURES = "block_invalid_signatures";
+    /** true: the KRL DevTools mod may use the agent's DevAccess (Instrumentation, read-only agent arguments). */
+    public static final String DEVTOOLS = "devtools";
 
     private final Path file;
     private final Map<String, Object> root;
@@ -51,6 +53,16 @@ public final class LoaderConfig {
     /** Call {@link #save()} to write. */
     public void setBlockInvalidSignatures(boolean value) {
         root.put(BLOCK_INVALID_SIGNATURES, value);
+    }
+
+    /** Defaults to false (a missing key, or anything but {@code true}). */
+    public boolean devtools() {
+        return Boolean.TRUE.equals(root.get(DEVTOOLS));
+    }
+
+    /** Call {@link #save()} to write. */
+    public void setDevtools(boolean value) {
+        root.put(DEVTOOLS, value);
     }
 
     public void save() throws IOException {

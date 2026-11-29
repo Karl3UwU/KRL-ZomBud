@@ -11,11 +11,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.Map;
 import java.util.Set;
 
@@ -23,6 +19,8 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
+
+import io.github.karl3uwu.zombud.core.SteamHttp;
 
 /**
  * Steam Workshop API client for fetching mod details and ban status.
@@ -104,15 +102,7 @@ public final class SteamWorkshop {
     /** Built lazily: HttpClient creation opens a Selector, which can fail on some platforms (e.g. Wine/Proton) and must not break class init. */
     static synchronized HttpClient http() throws IOException {
         if (httpClient == null) {
-            try {
-                httpClient = HttpClient.newBuilder()
-                    .version(HttpClient.Version.HTTP_1_1) // no HTTP/2: a stuck h2 stream is what hung #153
-                    .connectTimeout(HTTP_TIMEOUT)
-                    .followRedirects(HttpClient.Redirect.NORMAL)
-                    .build();
-            } catch (RuntimeException | Error e) {
-                throw new IOException("Could not create HTTP client: " + e, e);
-            }
+            httpClient = SteamHttp.newClient(HTTP_TIMEOUT); // HTTP/1.1 only: a stuck h2 stream is what hung #153
         }
         return httpClient;
     }
@@ -128,50 +118,32 @@ public final class SteamWorkshop {
     }
 
     /**
-     * Sends {@code req} with a hard overall deadline ({@link #requestDeadline}). On timeout the exchange is cancelled
-     * and an {@link IOException} is thrown; callers fall through to their "unknown" result paths.
+     * Sends {@code req} with a hard overall deadline ({@link #requestDeadline}); see krl-core's {@link SteamHttp}.
+     * On timeout the exchange is cancelled and an {@link IOException} is thrown.
      */
     static HttpResponse<String> sendBounded(HttpRequest req, HttpResponse.BodyHandler<String> handler)
             throws IOException, InterruptedException {
-        Duration deadline = requestDeadline;
-        CompletableFuture<HttpResponse<String>> f = http().sendAsync(req, handler);
-        try {
-            return f.get(deadline.toMillis(), TimeUnit.MILLISECONDS);
-        } catch (TimeoutException e) {
-            f.cancel(true);
-            throw new IOException("Steam request timed out after " + deadline.toMillis() + " ms: " + req.uri().getHost());
-        } catch (InterruptedException e) {
-            f.cancel(true);
-            throw e;
-        } catch (ExecutionException e) {
-            Throwable c = e.getCause() != null ? e.getCause() : e;
-            if (c instanceof IOException io) throw io;
-            throw new IOException(c.toString(), c);
-        }
+        return SteamHttp.sendBounded(http(), req, handler, requestDeadline);
+    }
+
+    /** {@link #sendBounded} plus one retry on HTTP 429/503 within {@link #maxRetryWait} (krl-core's {@link SteamHttp}). */
+    static HttpResponse<String> sendWithRetry(HttpRequest req, HttpResponse.BodyHandler<String> handler)
+            throws IOException, InterruptedException {
+        return SteamHttp.sendWithRetry(http(), req, handler, requestDeadline, maxRetryWait, KnownAuthors.LOG);
     }
 
     /**
-     * {@link #sendBounded} plus one retry on HTTP 429/503, honouring {@code Retry-After} (seconds) when it fits in
-     * {@link #maxRetryWait}; without the header it waits one second. Otherwise the first response is returned.
+     * The author's {@code JavaModZBS:} keys from their profile page (answers cached like other Steam responses for
+     * {@code http_cache_ttl}). Throws on any network problem or non-200 answer.
      */
-    static HttpResponse<String> sendWithRetry(HttpRequest req, HttpResponse.BodyHandler<String> handler)
-            throws IOException, InterruptedException {
-        HttpResponse<String> resp = sendBounded(req, handler);
-        int code = resp.statusCode();
-        if (code != 429 && code != 503) return resp;
-        long waitMs = 1000;
-        String ra = resp.headers().firstValue("Retry-After").orElse(null);
-        if (ra != null) {
-            try {
-                waitMs = Math.max(0, Long.parseLong(ra.trim())) * 1000L;
-            } catch (NumberFormatException e) {
-                return resp; // HTTP-date form: don't bother
-            }
+    static List<String> fetchProfileKeys(SteamID64 sid) throws IOException {
+        String url = profileFetchUrl(sid);
+        String body = getCachedBody(url, "");
+        if (body == null) {
+            body = SteamHttp.fetchProfile(http(), url, HTTP_TIMEOUT, requestDeadline, maxRetryWait, KnownAuthors.LOG);
+            putCachedBody(url, "", body);
         }
-        if (waitMs > maxRetryWait.toMillis()) return resp;
-        Logger.info("Steam returned HTTP " + code + " for " + req.uri().getHost() + ", retrying once in " + waitMs + " ms");
-        if (waitMs > 0) Thread.sleep(waitMs);
-        return sendBounded(req, handler);
+        return SteamHttp.parseProfileKeys(body);
     }
 
     private static Duration parseHttpTimeout() {

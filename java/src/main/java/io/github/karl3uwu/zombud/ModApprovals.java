@@ -265,7 +265,7 @@ final class ModApprovals {
     static boolean isDecisionStored(String jarHash, Boolean decision) {
         if (jarHash == null || decision == null) return false;
         for (ModApprovalsStore.ModEntry entry : LoaderContext.current().storedEntries) {
-            if (jarHash.equals(entry.jarHash) && entry.decision == decision) {
+            if (jarHash.equalsIgnoreCase(entry.jarHash) && decision.equals(entry.decision)) {
                 return true;
             }
         }
@@ -305,23 +305,28 @@ final class ModApprovals {
         if (jarHash == null) return;
         LoaderContext lc = LoaderContext.current();
         Boolean mark = allow && loadAsUnsigned ? Boolean.TRUE : null;
+        String time = io.github.karl3uwu.zombud.core.Approvals.now();
+        // the last entry for the hash is the one that decides (core Approvals); hashes compare case-insensitively
+        ModApprovalsStore.ModEntry last = null;
         for (ModApprovalsStore.ModEntry e : lc.storedEntries) {
-            if (jarHash.equals(e.jarHash)) {
-                e.decision = allow;
-                e.loadAsUnsigned = mark;
-                if (!Utils.isBlank(modId)) e.id = modId;
-                if (workshopId != null) e.workshopId = workshopId;
-                if (authorId != null) e.authorId = authorId;
-                lc.modApprovalsDirty = true;
-                return;
-            }
+            if (jarHash.equalsIgnoreCase(e.jarHash)) last = e;
+        }
+        if (last != null) {
+            last.decision = allow;
+            last.loadAsUnsigned = mark;
+            last.time = time;
+            if (!Utils.isBlank(modId)) last.id = modId;
+            if (workshopId != null) last.workshopId = workshopId;
+            if (authorId != null) last.authorId = authorId;
+            lc.modApprovalsDirty = true;
+            return;
         }
         ModApprovalsStore.ModEntry added = new ModApprovalsStore.ModEntry(
             modId != null ? modId : "",
             workshopId,
             jarHash,
             allow,
-            null,
+            time,
             authorId
         );
         added.loadAsUnsigned = mark;

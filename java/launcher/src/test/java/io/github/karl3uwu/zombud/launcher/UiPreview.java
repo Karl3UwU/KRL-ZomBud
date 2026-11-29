@@ -53,8 +53,8 @@ public final class UiPreview {
 
         // one pack opened, a well-documented mod selected (description and posters), a row under the mouse
         SwingUtilities.invokeAndWait(() -> {
-            List<HomeWindow.Pack> packs = home.previewPacks();
-            HomeWindow.Pack pack = packs.stream().filter(p -> p.source().equals(HomeWindow.FROM_GAME_PRESET)).findFirst()
+            List<HomeModel.Pack> packs = home.previewPacks();
+            HomeModel.Pack pack = packs.stream().filter(p -> p.source().equals(HomeModel.FROM_GAME_PRESET)).findFirst()
                 .orElse(packs.isEmpty() ? null : packs.get(0));
             if (pack != null) home.openPack(pack);
             selectRichMod(home.previewDetailBrowser());
@@ -114,12 +114,20 @@ public final class UiPreview {
         cs = cv[0].root().getPreferredSize();
         render(cv[0].root(), Math.max(cs.width, 680), cs.height, out.resolve("crash-unknown.png"), null);
 
-        // the approval prompt
+        // the approval prompt: an ordinary jar, one whose signature couldn't be checked, one with an INVALID signature,
+        // and one hard-blocked by the setting
+        java.util.function.BiFunction<String, io.github.karl3uwu.zombud.core.Resolver.SigInfo, io.github.karl3uwu.zombud.core.Resolver.Jar> jar =
+            (f, sig) -> new io.github.karl3uwu.zombud.core.Resolver.Jar(tmp.resolve(f), Integer.toHexString(f.hashCode()).repeat(8), "p", null, sig);
+        ApprovalPrompt prompt = ApprovalPrompt.of(List.of(
+            new ApprovalPrompt.Row(jar.apply("BetterFPS.jar", io.github.karl3uwu.zombud.core.Resolver.SigInfo.NOT_CHECKED), "Better FPS", false, false, ""),
+            new ApprovalPrompt.Row(jar.apply("RealLimbs.jar", null), "Real Limbs", false, false,
+                JarSignatures.NOT_VERIFIED_OFFLINE + ": Could not load the author's key from Steam: Could not load Steam profile (HTTP 429)."),
+            new ApprovalPrompt.Row(jar.apply("Tampered.jar", null), "Tampered Mod", true, false,
+                "Invalid signature.\nInvalid signature — JAR may have been tampered with.")),
+            List.of(new ApprovalPrompt.Row(null, "Hard Blocked", true, true, "")));
         Object[] options = {"Allow", "Don't allow", "Cancel"};
-        JOptionPane approval = new JOptionPane(HomeWindow.approvalMessage(List.of(
-            new String[] {"Better FPS", "BetterFPS.jar", "3fa1c09b77e2"},
-            new String[] {"Real Limbs", "RealLimbs.jar", "a90c44d2e1b5"})),
-            JOptionPane.WARNING_MESSAGE, JOptionPane.YES_NO_CANCEL_OPTION, null, options, options[2]);
+        JOptionPane approval = new JOptionPane(LaunchFlow.approvalPanel(prompt, new java.util.LinkedHashMap<>()),
+            JOptionPane.WARNING_MESSAGE, JOptionPane.DEFAULT_OPTION, null, options, options[2]);
         java.awt.Dimension size = approval.getPreferredSize();
         render(approval, size.width, size.height, out.resolve("approval.png"), null);
 

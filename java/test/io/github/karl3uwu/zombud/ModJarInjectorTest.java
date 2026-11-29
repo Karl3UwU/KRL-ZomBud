@@ -90,6 +90,21 @@ class ModJarInjectorTest {
     }
 
     @Test
+    void injectMergedRecordsWhichJarEachClassCameFrom() throws Exception {
+        String name = "zbtest.owned.Owned";
+        TransformedJar jar = new TransformedJar(Map.of(name, classBytes(name, Opcodes.ACC_PUBLIC, "java.lang.Object")),
+            Map.of(), List.of(), null, null);
+        java.nio.file.Path key = java.nio.file.Path.of("Owner.jar");
+        try {
+            ClassLoader loader = ModJarInjector.injectMerged(jar, key);
+            Class<?> c = Class.forName(name, false, loader);
+            assertEquals(key, LoaderContext.current().definedClasses.get(c), "DevAccess maps classes to mods with this");
+        } finally {
+            LoaderContext.reset();
+        }
+    }
+
+    @Test
     void exposePatchesDefinesSubtypeHashedBeforeSupertype() throws Exception {
         // exposePatchesInClassLoader also collects the classes in a HashMap; same trick as above,
         // plus a superclass chain, so the unordered map is all but certain to define a subtype first.

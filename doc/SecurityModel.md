@@ -106,13 +106,38 @@ Steam can't be reached the ban status is unknown and the jar is not blocked for 
 Workshop have no ban check. The ban check applies when the game loads its own mod list. Preloaded mods and launcher
 sessions (see [SessionFile.md](SessionFile.md)) check hash, signature and approval but not the ban status.
 
+## Developer access (DevAccess)
+
+Some loader internals are kept off the public surface: the agent's `Instrumentation` (which can rewrite any loaded
+class), the live agent-argument map and the config directory. `Instrumentation` and the argument getters are not
+public; the config directory (`config_dir`, where approvals, trusted authors and author keys are read) is fixed when
+the agent starts, so changing the arguments later can't point the loader at another approvals file.
+
+The KRL DevTools mod needs `Instrumentation` and the arguments, so there is exactly one documented way in:
+`io.github.karl3uwu.zombud.api.DevAccess`. It answers only when both hold:
+
+1. **You turned it on**: `devtools=true` as an agent argument, `"devtools": true` in `~/.krl_zombud/config.json`, or
+   the launcher's Settings toggle. Off by default; read once at game start.
+2. **The caller is KRL DevTools**: the calling class (found with a `StackWalker`) was defined from the jar of the
+   loaded mod with id `KRLDevTools`. The loader records which jar each mod class came from when it defines it; a jar
+   whose Java side was turned off doesn't count.
+
+Every other call gets a `SecurityException`, and each grant is logged once per calling class. The KRL DevTools jar is
+still approved by its SHA-256 like any other jar; the mod id comes from its `mod.info`, so a jar that claims the id
+`KRLDevTools` and that you approve gets the same access.
+
+This is **defence in depth, not a sandbox.** It stops mods from getting these handles by a plain method call or by
+accident. A loaded Java mod can still use reflection on loader internals, edit `config.json` or
+`mod_approvals.json` on disk, or attach its own agent; see below.
+
 ## What is not guaranteed
 
 - **No sandbox, no code review.** KRL ZomBud never inspects what a jar does. Approval and signatures only decide whether
   it is loaded.
 - **Loaded code can undo the checks.** A Java mod runs in the same JVM as the loader and with your user rights. It can
   edit `mod_approvals.json` or `config.json`, change the loader through reflection, or replace files in the game
-  folder. Protection holds only until the first malicious jar is loaded.
+  folder. Protection holds only until the first malicious jar is loaded. (Keeping `Instrumentation` and the agent
+  arguments behind `DevAccess` only raises the bar; it doesn't change this.)
 - **Trust in identity, not intent.** A valid signature or a known author says nothing about whether the author is
   honest or their key is still safe.
 - **Steam is trusted.** The profile key fallback, the uploader check and the ban check all depend on Steam's answers.

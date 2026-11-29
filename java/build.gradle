@@ -1,6 +1,5 @@
 plugins {
     id 'java'
-    id 'signing'
     id 'com.gradleup.shadow' version '9.6.1'
     id 'io.github.zed-0xff.zb-gradle-plugin' version '1.0.3'
 }
@@ -41,6 +40,8 @@ def GAME_CLASSPATH = []
 if (rawGameClasspath) {
     GAME_CLASSPATH = rawGameClasspath.split(',').collect { path -> file(path.trim()) }
 }
+// Shared with the devtools subproject (java/devtools), which compiles against the game too.
+ext.gameClasspath = GAME_CLASSPATH
 
 // Read version from VERSION file
 def version = file('VERSION').text.trim()
@@ -92,11 +93,8 @@ jar {
     }
 }
 
-// The signed known-authors registry, bundled byte-for-byte (no filtering). KnownAuthors reads only this copy
-// and verifies its signature; nothing is downloaded at runtime. authors.json itself is never modified by the build.
-processResources {
-    from(file('../authors.json'))
-}
+// The signed known-authors registry (authors.json) is bundled byte-for-byte by krl-core (core/build.gradle), whose
+// classes and resources go into this jar; KnownAuthors reads that copy and verifies its signature.
 
 shadowJar {
     archiveBaseName.set(MOD_ID)
@@ -139,76 +137,6 @@ shadowJar {
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }
 
-// Configure signing
-// Supports:
-// 1. KeychainStore - Direct access to Apple Keychain (no export needed)
-// 2. PKCS12 (.p12) - Exported from Keychain
-// 3. JKS - Traditional Java keystore
-//
-// To use KeychainStore (recommended on macOS):
-//   - Set signing.storeType=KeychainStore
-//   - Set signing.keyAlias to your certificate's common name
-//   - Find certificate name: security find-identity -p codesigning -v
-//   - No storeFile or passwords needed
-def osName = System.getProperty("os.name").toLowerCase()
-def useKeychain = osName.contains("mac") && project.findProperty('signing.storeType') == 'KeychainStore'
-def hasStoreFile = project.hasProperty('signing.storeFile')
-
-if (useKeychain) {
-    // Use KeychainStore - create a custom signing task
-    def keyAlias = project.findProperty('signing.keyAlias')
-    
-    // Create a custom task that uses jarsigner with KeychainStore
-    task signJar(type: Exec) {
-        dependsOn shadowJar
-        onlyIf { keyAlias != null }
-        
-        def jarFile = shadowJar.archiveFile.get().asFile
-        
-        // Use jarsigner from PATH or find it from JAVA_HOME
-        def jarsignerPath = System.getenv('JAVA_HOME') ? 
-            new File(System.getenv('JAVA_HOME'), "bin/jarsigner").absolutePath : 
-            "jarsigner"
-        
-        commandLine jarsignerPath,
-            '-keystore', 'NONE',
-            '-storetype', 'KeychainStore',
-            '-storepass', '',
-            '-keypass', '',
-            jarFile.absolutePath,
-            keyAlias
-    }
-    
-    // Make the build depend on signing
-    build.dependsOn signJar
-} else if (hasStoreFile) {
-    // Use file-based keystore (JKS or PKCS12)
-    signing {
-        required = true
-        
-        def storeFilePath = project.findProperty('signing.storeFile')
-        def storeFileObj = file(storeFilePath)
-        def storeType = project.findProperty('signing.storeType')
-        
-        // Auto-detect keystore type if not specified
-        if (storeType == null) {
-            def fileName = storeFileObj.name.toLowerCase()
-            if (fileName.endsWith('.p12') || fileName.endsWith('.pfx')) {
-                storeType = 'PKCS12'
-            } else if (fileName.endsWith('.jks')) {
-                storeType = 'JKS'
-            }
-        }
-        
-        storeFile = storeFileObj
-        storePassword = project.findProperty('signing.storePassword')
-        keyAlias = project.findProperty('signing.keyAlias')
-        keyPassword = project.findProperty('signing.keyPassword')
-        
-        sign shadowJar
-    }
-}
-
 java {
   toolchain {
     // makes java version a part of cache key for all compile tasks
@@ -239,18 +167,9 @@ sourceSets {
         java {
             srcDirs = ['src/main/java/io/github/karl3uwu/zombud/patches']
             include '**/*.java'
-            exclude 'experimental/**'
         }
         compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
         runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath
-    }
-    experimental {
-        java {
-            srcDirs = ['src/main/java/io/github/karl3uwu/zombud/patches/experimental']
-            include '**/*.java'
-        }
-        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath + patches.output
-        runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath + patches.output
     }
     test {
         java {
@@ -393,11 +312,6 @@ compilePatchesJava {
     options.annotationProcessorPath = files(sourceSets.main.output)
 }
 
-compileExperimentalJava {
-    dependsOn compileJava, compilePatchesJava
-    options.annotationProcessorPath = files(sourceSets.main.output)
-}
-
 // Helper to recursively check for .class files
 def hasClassFiles(File dir) {
     if (!dir.exists() || !dir.isDirectory()) {
@@ -487,27 +401,16 @@ task patchesJar(type: com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
     relocate 'com.google.gson', 'io.github.karl3uwu.zombud.shaded.gson'
 }
 
-task experimentalJar(type: com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar) {
-    archiveBaseName.set("experimental")
-    configurations = []
-    from sourceSets.experimental.output
-    dependsOn compileExperimentalJava
-    relocate 'com.google.gson', 'io.github.karl3uwu.zombud.shaded.gson'
-}
-
+// The former "experimental" dev tools are the separate KRL DevTools mod now: java/devtools (:devtools:devtoolsMod).
 shadowJar {
-    dependsOn patchesJar, experimentalJar
+    dependsOn patchesJar
     from(patchesJar.archiveFile) {
         rename { 'patches.jar' }
-    }
-    from(experimentalJar.archiveFile) {
-        rename { 'experimental.jar' }
     }
 }
 
 tasks.named("build") {
     dependsOn patchesJar
-    dependsOn experimentalJar
 }
 
 // Create JAR for testpatches source set (contains patch classes)

@@ -45,15 +45,30 @@ mods; they are only read, and the mod caches go to a temp folder.
    `KRLLauncher.exe <game folder>\ProjectZomboid64.exe [args set in Steam]` in the game folder.
 2. The stub starts `<game folder>\jre64\bin\javaw.exe -jar <KRL folder>\KRLLauncher.jar --status-file <temp file> --
    <original command>`, appending the original command text exactly as Steam passed it, and waits.
-3. The home screen (below). The player picks something.
+3. The home screen (below). The launcher writes `ui` to the status file as soon as its window is visible. The player
+   picks something.
    - **Play vanilla** runs the original command with the launcher's environment (Steam's), nothing added.
-   - Anything modded writes a session file and runs the same command (plus `+connect <address>` for a join) with two
-     changes for the game process only: `JAVA_TOOL_OPTIONS=-javaagent:"<KRLZomBud.jar>" -Dkrl.session="<session>"`
-     (in front of any value already set) and `<game folder>\jre64\bin` first on `PATH` (without it another Java on
-     the player's `PATH` can break `-javaagent`).
-   - Closing the window starts nothing.
+   - Anything modded writes a session file and runs the same command (plus `+connect <address>` for a join) with three
+     changes for the game process only: `JAVA_TOOL_OPTIONS=-javaagent:"<KRLZomBud.jar>"` (in front of any value
+     already set), `KRL_SESSION=<session>` and `<game folder>\jre64\bin` first on `PATH` (without it another Java on
+     the player's `PATH` can break `-javaagent`). See "Folder names outside the code page" below.
+   - Just before a game process is started the launcher writes `starting`, then `started` once it runs.
+   - Closing the window starts nothing (`cancelled`).
 4. The window closes while the game runs. When the game exits, a modded session is checked (see Crash recovery); a
    clean end closes the launcher with the game's exit code, which the stub returns to Steam.
+
+### Folder names outside the code page
+
+The game's JVM reads `JAVA_TOOL_OPTIONS` in the Windows ANSI code page (Cp1252 on a Western system), not as Unicode.
+Tested on 2026-11-29 with the game's runtime (Zulu 25.0.5) on a Cp1252 PC: a folder named `Тест-测试` arrives as
+`????-??`; `-Dkrl.session` then points nowhere and `-javaagent` stops the JVM before the game starts. Latin-1
+letters (`café`) arrive intact on Cp1252, but not on a PC with another code page. So:
+
+- The session path goes in `KRL_SESSION` (environment variables reach the agent's `System.getenv` as Unicode).
+- The agent jar path is used as is when the code page can hold it (the launcher checks with its own
+  `sun.jnu.encoding`, the same code page). Otherwise the launcher uses `KRLZomBud.jar` in the game folder, else
+  modded buttons are off with an explanation (`AgentPath.java`). The 8.3 short name is no way out: the JDK expands it
+  to the long name before adding the jar to the class path, which fails the same way (tested, same day).
 
 The game's arguments are passed through as the same list. Java's process API may quote them differently from Steam
 (`"-cachedir=C:\x"` becomes `-cachedir=C:\x`), which the game parses the same way.
@@ -151,7 +166,14 @@ If the launcher itself was closed while the game ran, the next start shows a ban
 ## Fail open
 
 - The stub runs the original command itself when `jre64\bin\javaw.exe` or `KRLLauncher.jar` is missing, the JVM
-  can't start, or the launcher exits without writing `started` or `cancelled` to the status file.
+  can't start, or the launcher exits without writing `starting`, `started` or `cancelled` to the status file.
+- The launcher has 30 seconds to write its first status (normally `ui`, once its window is visible). If nothing
+  arrives (JVM stall, UI deadlock), the stub ends `javaw` and runs the original command, so Steam doesn't show the
+  game running forever. After the first status the stub waits as long as the launcher runs.
+- `starting` counts as handled: if the launcher started the game but couldn't write `started`, the stub never starts
+  it a second time. When the start fails, the launcher writes `ui` again, so the stub still falls back. A launcher
+  that the stub ends at the very moment it writes `starting` may or may not have started the game; the stub then
+  doesn't start another one.
 - The launcher plays vanilla when anything fails before the player has chosen, and when a modded launch can't be
   prepared or started (unless a game already ran in this launcher).
 - If saves or mods can't be read, Play modded falls back to the game's own mod list (session `modSource` game).

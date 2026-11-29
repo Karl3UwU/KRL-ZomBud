@@ -166,125 +166,237 @@ final class ModListLoader {
         return true;
     }
 
+    /**
+     * Finds the Java mods in {@code mods}, asks about new jars, decides which load and loads them. The steps run in
+     * this order and share their state through a {@link LoadRun}: collect, open the approvals store, inspect the
+     * jars, approval batch (policy=prompt only), decide, persist, load.
+     */
     static void loadMods(List<String> mods) {
-        LoaderContext lc = LoaderContext.current();
-        ArrayList<JavaModInfo> jModInfos = new ArrayList<>();
-        ArrayList<String> jModIds = new ArrayList<>();
-        HashSet<String> processedIds = new HashSet<>();
+        LoadRun run = new LoadRun(LoaderContext.current());
+        run.collect(mods);
+        run.openApprovals();
+        run.inspectJars();
+        if (ModApprovals.POLICY_PROMPT.equals(run.lc.jarPolicy)) {
+            run.approvalBatch();
+        }
+        run.decide();
+        run.persist();
+        run.load();
+    }
 
-        lc.currModSet = new HashSet<>(mods);
-        dropPreloadsMissingFromDefaultList(lc.currModSetID, lc.currModSet);
+    /** Per-jar facts computed once and shared by the approval batch and the decide step. */
+    record ModCtx(String modId, Path jarPath, String hash, WorkshopItemID workshopItemId,
+                  SteamWorkshop.ItemDetails workshopDetails, SteamWorkshop.BanInfo banInfo, boolean steamBanned,
+                  ZBSVerifier.CheckResult zbsResult) {}
 
-        // Preloaded mods go first, but only the ones that are in this mod list.
-        List<String> mergedIds = mergePreloadIds(PreloadMods.getIds(), mods);
-        JavaModInfo.resetMadeForZombieBuddy();
+    /** What the decide step settled for one jar. {@code skipReason} is "" when the jar loads. */
+    record Decision(boolean skip, String skipReason, Path canonicalJarPath) {}
 
-        Boolean isB42 = null;
-        for (String mod_id : mergedIds) {
-            if (Utils.isBlank(mod_id)) continue;
-            if (processedIds.contains(mod_id)) continue;
-            processedIds.add(mod_id);
+    /**
+     * Why the decide step skips a jar (a string starting with a space, as logged after "Excluded: <mod.info>"), or
+     * null when it may load. Checked in order: structural skip, Steam ban, blocked signature, invalid signature
+     * without an explicit "load anyway as unsigned", then the jar policy (which may store an allow-all decision).
+     */
+    static String skipReason(StructuralSkip structural, JavaModInfo jModInfo, ModCtx ctx,
+                             ModApprovals.SignatureGate gate, JarDecisionTable approvals, String jarPolicy) {
+        // Skip ourselves - we're loaded as a Java agent, not through normal mod loading.
+        // Upstream ZombieBuddy's mod (javaPkgName me.zed_0xff.zombie_buddy) lands here too: its jar is never loaded.
+        if (structural == StructuralSkip.SELF_OR_UPSTREAM) {
+            String reason = " (loaded as Java agent, skipping normal mod loading)" + SelfUpdater.getExclusionReasonSuffix(ctx.jarPath());
+            if (ModIdentity.isLegacyModId(ctx.modId()) || ModIdentity.LEGACY_JAVA_PKG.equals(jModInfo.javaPkgName())) {
+                reason = " (upstream ZombieBuddy mod: its Java code is not loaded, " + ModIdentity.DISPLAY_NAME + " is the active agent)";
+                Logger.warn("Upstream ZombieBuddy mod is enabled together with " + ModIdentity.DISPLAY_NAME
+                    + ". Its Java code is not loaded. " + ModIdentity.DISPLAY_NAME + " is a separate fork: mods must"
+                    + " require " + ModIdentity.MOD_ID + ". Disable or unsubscribe ZombieBuddy.");
+            }
+            return reason;
+        }
 
-            var mod = ChooseGameInfo.getAvailableModDetails(mod_id);
-            if (mod == null) continue;
+        // Check if this mod's package name appears in a later mod
+        if (structural == StructuralSkip.OVERRIDDEN_BY_LATER) {
+            return " (package " + jModInfo.javaPkgName() + " is overridden by later mod)";
+        }
 
-            if (isB42 == null) {
-                Reflect r = Reflect.on(mod);
-                isB42 = (r.getMethodHandle(String.class, "getVersionDir") != null)
-                     && (r.getMethodHandle(String.class, "getCommonDir")  != null);
+        if (ctx.steamBanned()) {
+            return " (Steam Workshop mod is banned" + (!Utils.isBlank(ctx.banInfo().reason()) ? ": " + ctx.banInfo().reason() : "") + ", modId=" + ctx.modId() + ")";
+        }
+
+        if (gate == ModApprovals.SignatureGate.BLOCKED) {
+            return " (" + ctx.zbsResult().blockReason()
+                + (ModApprovals.zbsInvalidSignature(ctx.zbsResult()) ? "; block_invalid_signatures=true" : "")
+                + ", modId=" + ctx.modId() + ")";
+        }
+        if (gate == ModApprovals.SignatureGate.INVALID_NEEDS_EXPLICIT && !approvals.isLoadAsUnsigned(ctx.hash())) {
+            return " (" + ctx.zbsResult().blockReason() + "; not approved to load anyway as unsigned, modId="
+                + ctx.modId() + ")";
+        }
+
+        // Enforce Java JAR policy for new/changed binaries.
+        if (!ModApprovals.isJarAllowedByPolicy(ctx.modId(), jModInfo, approvals, ctx.hash(), gate)) {
+            return " (blocked by policy=" + jarPolicy + ", modId=" + ctx.modId() + ")";
+        }
+        return null;
+    }
+
+    /** The status text shown for a jar after the decide step (before any patch-check failure overrides it). */
+    static String statusReason(Decision d, ModApprovals.SignatureGate gate) {
+        return d.skip() ? d.skipReason().trim()
+            : (gate == ModApprovals.SignatureGate.INVALID_NEEDS_EXPLICIT ? "loaded as unsigned (INVALID signature, your explicit choice)" : "loaded");
+    }
+
+    /** The name shown in the approval dialog: mod.info {@code name=}, else the mod id, else "". */
+    static String modDisplayName(JavaModInfo jModInfo, String modId) {
+        String modDisplay = jModInfo.displayName();
+        if (modDisplay == null || modDisplay.trim().isEmpty()) {
+            modDisplay = modId != null ? modId : "";
+        }
+        return modDisplay;
+    }
+
+    /** The intermediate state of one {@link #loadMods} call, with one method per step. */
+    static final class LoadRun {
+        final LoaderContext lc;
+
+        // collect: filled together, one element per Java mod
+        final List<JavaModInfo> jModInfos = new ArrayList<>();
+        final List<String> jModIds = new ArrayList<>();
+        final List<StructuralSkip> structuralSkips = new ArrayList<>();
+
+        // openApprovals
+        List<ModApprovalsStore.ModEntry> storedEntriesBefore = new ArrayList<>();
+        JarDecisionTable approvals = new JarDecisionTable();
+
+        // inspectJars: one ModCtx per Java mod
+        final List<ModCtx> modContexts = new ArrayList<>();
+        Map<WorkshopItemID, SteamWorkshop.ItemDetails> workshopDetailsById = Map.of();
+        Map<SteamID64, KnownAuthors.AuthorEntry> knownAuthorsBySteamId = Map.of();
+
+        // decide: one Decision per Java mod
+        final List<Decision> decisions = new ArrayList<>();
+
+        LoadRun(LoaderContext lc) {
+            this.lc = lc;
+        }
+
+        /** Step 1: find the Java mods (preloads first), warn about ZombieBuddy-only mods, compute structural skips. */
+        void collect(List<String> mods) {
+            HashSet<String> processedIds = new HashSet<>();
+
+            lc.currModSet = new HashSet<>(mods);
+            dropPreloadsMissingFromDefaultList(lc.currModSetID, lc.currModSet);
+
+            // Preloaded mods go first, but only the ones that are in this mod list.
+            List<String> mergedIds = mergePreloadIds(PreloadMods.getIds(), mods);
+            JavaModInfo.resetMadeForZombieBuddy();
+
+            Boolean isB42 = null;
+            for (String mod_id : mergedIds) {
+                if (Utils.isBlank(mod_id)) continue;
+                if (processedIds.contains(mod_id)) continue;
+                processedIds.add(mod_id);
+
+                var mod = ChooseGameInfo.getAvailableModDetails(mod_id);
+                if (mod == null) continue;
+
+                if (isB42 == null) {
+                    Reflect r = Reflect.on(mod);
+                    isB42 = (r.getMethodHandle(String.class, "getVersionDir") != null)
+                         && (r.getMethodHandle(String.class, "getCommonDir")  != null);
+                }
+
+                // B42: the mod.info the game uses (version folder, else common), the jar there or in common (krl-core)
+                JavaModInfo jModInfo = isB42
+                    ? JavaModInfo.parseB42(mod.getVersionDir(), mod.getCommonDir())
+                    : JavaModInfo.parse(mod.getDir()); // B41
+
+                if (jModInfo != null) {
+                    jModInfos.add(jModInfo);
+                    jModIds.add(mod_id);
+                }
             }
 
-            JavaModInfo jModInfo = isB42
-                ? Utils.firstNonNull(
-                        () -> JavaModInfo.parse( mod.getVersionDir() ),
-                        () -> JavaModInfo.parse( mod.getCommonDir() ),
-                        () -> JavaModInfo.parseMerged( mod.getCommonDir(), mod.getVersionDir() )
-                        )
-                : JavaModInfo.parse(mod.getDir()); // B41
+            String zbSummary = JavaModInfo.madeForZombieBuddySummary(JavaModInfo.madeForZombieBuddyMods().size());
+            if (zbSummary != null) {
+                Logger.warn(zbSummary);
+            }
 
-            if (jModInfo != null) {
-                jModInfos.add(jModInfo);
-                jModIds.add(mod_id);
+            Logger.info("java mod list to load:");
+            JarLoader.printModList(jModInfos);
+
+            computeStructuralSkips();
+        }
+
+        /** Structural-only skip reasons, shared by the approval batch and the decide step so both always agree. */
+        void computeStructuralSkips() {
+            // Find the last occurrence index for each package name
+            Map<String, Integer> lastPkgNameIndex = new HashMap<>();
+            for (int i = 0; i < jModInfos.size(); i++) {
+                lastPkgNameIndex.put(jModInfos.get(i).javaPkgName(), i);
+            }
+            structuralSkips.clear();
+            for (int i = 0; i < jModInfos.size(); i++) {
+                structuralSkips.add(structuralSkip(jModInfos.get(i).javaPkgName(), i, lastPkgNameIndex));
             }
         }
 
-        String zbSummary = JavaModInfo.madeForZombieBuddySummary(JavaModInfo.madeForZombieBuddyMods().size());
-        if (zbSummary != null) {
-            Logger.warn(zbSummary);
+        /** Step 2a: load the approvals store, check Shift, apply this session's earlier decisions. */
+        void openApprovals() {
+            ModApprovalsStore.FileData fileData = ModApprovalsStore.load();
+            // Store entries for persistence and build lookup table
+            lc.storedEntries = new ArrayList<>(fileData.mods);
+            lc.modApprovalsDirty = false;
+            storedEntriesBefore = ModApprovals.copyStoredEntries(lc.storedEntries);
+            approvals = ModApprovals.buildJarDecisionTable(lc.storedEntries);
+            if (!lc.forceApprovalDialog) {
+                ModApprovals.checkShiftKey();
+            }
+            if (!lc.forceApprovalDialog) {
+                ModApprovals.applySessionDecisions(approvals);
+            }
+            if (lc.forceApprovalDialog) {
+                Logger.info("Shift held during game load; forcing Java mod approval dialog.");
+            }
         }
 
-        Logger.info("java mod list to load:");
-        JarLoader.printModList(jModInfos);
+        /** Step 2b: hash each jar, look up Workshop bans and .zbs signatures, untrust authors of banned mods. */
+        void inspectJars() {
+            ModApprovals.ZBSContext zbsCtx = ModApprovals.loadZBSContext(jModInfos.stream().map(JavaModInfo::getWorkshopItemID).toList());
+            workshopDetailsById = zbsCtx.workshopDetailsById();
+            knownAuthorsBySteamId = zbsCtx.knownAuthorsBySteamId();
 
-        // Find the last occurrence index for each package name
-        Map<String, Integer> lastPkgNameIndex = new HashMap<>();
-        for (int i = 0; i < jModInfos.size(); i++) {
-            JavaModInfo jModInfo = jModInfos.get(i);
-            lastPkgNameIndex.put(jModInfo.javaPkgName(), i);
-        }
-
-        // Process the list to determine which mods should be skipped
-        ArrayList<Boolean> shouldSkipList = new ArrayList<>();
-        ArrayList<String> skipReasons = new ArrayList<>();
-        ArrayList<Path> canonicalJarPaths = new ArrayList<>();
-        ModApprovalsStore.FileData fileData = ModApprovalsStore.load();
-        // Store entries for persistence and build lookup table
-        lc.storedEntries = new ArrayList<>(fileData.mods);
-        lc.modApprovalsDirty = false;
-        List<ModApprovalsStore.ModEntry> storedEntriesBefore = ModApprovals.copyStoredEntries(lc.storedEntries);
-        JarDecisionTable approvals = ModApprovals.buildJarDecisionTable(lc.storedEntries);
-        if (!lc.forceApprovalDialog) {
-            ModApprovals.checkShiftKey();
-        }
-        if (!lc.forceApprovalDialog) {
-            ModApprovals.applySessionDecisions(approvals);
-        }
-        if (lc.forceApprovalDialog) {
-            Logger.info("Shift held during game load; forcing Java mod approval dialog.");
-        }
-        // Structural-only skip reasons (also used by the load loop below) — used to batch all PROMPT dialogs.
-        ArrayList<StructuralSkip> structuralSkips = new ArrayList<>();
-        for (int i = 0; i < jModInfos.size(); i++) {
-            structuralSkips.add(structuralSkip(jModInfos.get(i).javaPkgName(), i, lastPkgNameIndex));
-        }
-        ModApprovals.ZBSContext zbsCtx = ModApprovals.loadZBSContext(jModInfos.stream().map(JavaModInfo::getWorkshopItemID).toList());
-        Map<WorkshopItemID, SteamWorkshop.ItemDetails> workshopDetailsById = zbsCtx.workshopDetailsById();
-        Map<SteamID64, KnownAuthors.AuthorEntry> knownAuthorsBySteamId = zbsCtx.knownAuthorsBySteamId();
-
-        // Pre-compute per-mod context to avoid duplicate work in prompt and load loops
-        record ModCtx(String modId, Path jarPath, String hash, WorkshopItemID workshopItemId,
-                      SteamWorkshop.ItemDetails workshopDetails, SteamWorkshop.BanInfo banInfo, boolean steamBanned,
-                      ZBSVerifier.CheckResult zbsResult) {}
-        List<ModCtx> modContexts = new ArrayList<>();
-
-        for (int i = 0; i < jModInfos.size(); i++) {
-            JavaModInfo jModInfo = jModInfos.get(i);
-            String modId = jModIds.get(i); // filled together with jModInfos
-            Path jarPath = jModInfo.jarPath();
-            String hash = Utils.sha256Hex(jarPath);
-            WorkshopItemID workshopItemId = jModInfo.getWorkshopItemID();
-            SteamWorkshop.ItemDetails workshopDetails = workshopItemId != null ? workshopDetailsById.get(workshopItemId) : null;
-            SteamWorkshop.BanInfo banInfo = workshopItemId == null
-                ? new SteamWorkshop.BanInfo(null, "Workshop id not found in mod path.")
-                : (workshopDetails != null ? workshopDetails.ban() : null);
-            boolean steamBanned = banInfo != null && Boolean.TRUE.equals(banInfo.status());
-            modContexts.add(new ModCtx(modId, jarPath, hash, workshopItemId, workshopDetails, banInfo, steamBanned,
-                ModApprovals.zbsCheck(jarPath, hash, workshopItemId, zbsCtx)));
-        }
-        for (ModCtx ctx : modContexts) {
-            ModApprovals.untrustAuthorForBannedMod(
-                ctx.modId,
-                ctx.jarPath,
-                ctx.hash,
-                ctx.workshopItemId,
-                ctx.steamBanned,
-                workshopDetailsById
-            );
+            for (int i = 0; i < jModInfos.size(); i++) {
+                JavaModInfo jModInfo = jModInfos.get(i);
+                String modId = jModIds.get(i); // filled together with jModInfos
+                Path jarPath = jModInfo.jarPath();
+                String hash = Utils.sha256Hex(jarPath);
+                WorkshopItemID workshopItemId = jModInfo.getWorkshopItemID();
+                SteamWorkshop.ItemDetails workshopDetails = workshopItemId != null ? workshopDetailsById.get(workshopItemId) : null;
+                SteamWorkshop.BanInfo banInfo = workshopItemId == null
+                    ? new SteamWorkshop.BanInfo(null, "Workshop id not found in mod path.")
+                    : (workshopDetails != null ? workshopDetails.ban() : null);
+                boolean steamBanned = banInfo != null && Boolean.TRUE.equals(banInfo.status());
+                modContexts.add(new ModCtx(modId, jarPath, hash, workshopItemId, workshopDetails, banInfo, steamBanned,
+                    ModApprovals.zbsCheck(jarPath, hash, workshopItemId, zbsCtx)));
+            }
+            for (ModCtx ctx : modContexts) {
+                ModApprovals.untrustAuthorForBannedMod(
+                    ctx.modId(),
+                    ctx.jarPath(),
+                    ctx.hash(),
+                    ctx.workshopItemId(),
+                    ctx.steamBanned(),
+                    workshopDetailsById
+                );
+            }
         }
 
-        if (ModApprovals.POLICY_PROMPT.equals(lc.jarPolicy)) {
+        /**
+         * Step 3 (policy=prompt): build the pending entries, show them in one approval dialog and apply the answers.
+         * Jars that need no dialog (trusted author, saved or this-session decision) register their preload here.
+         */
+        void approvalBatch() {
             // Late Shift re-check: on first boot the display window may not exist when
-            // checkShiftKey() runs above (before workshop/ZBS work). By the time we reach
+            // checkShiftKey() runs in openApprovals() (before workshop/ZBS work). By the time we reach
             // here the window is more likely to be ready, so try once more.
             if (!lc.forceApprovalDialog) {
                 ModApprovals.checkShiftKey();
@@ -298,86 +410,12 @@ final class ModListLoader {
                 if (structuralSkips.get(i) != null) continue;
 
                 ModCtx ctx = modContexts.get(i);
-                if (ctx.hash == null) continue;
+                if (ctx.hash() == null) continue;
 
-                JavaModInfo jModInfo = jModInfos.get(i);
-                Date date = null; // ctx.jarPath is a readable file here: its hash is not null
-                try { date = new Date(Files.getLastModifiedTime(ctx.jarPath).toMillis()); } catch (IOException ignored) {}
-                String modDisplay = jModInfo.displayName();
-                if (modDisplay == null || modDisplay.trim().isEmpty()) {
-                    modDisplay = ctx.modId != null ? ctx.modId : "";
+                JarBatchApprovalProtocol.Entry entry = pendingEntry(jModInfos.get(i), ctx, invalidSignatureHashes);
+                if (entry != null) {
+                    batchEntries.add(entry);
                 }
-                JarBatchApprovalProtocol.Entry.SteamBan steamBan = ctx.steamBanned
-                    ? new JarBatchApprovalProtocol.Entry.SteamBan(ctx.banInfo != null ? ctx.banInfo.reason() : "")
-                    : null;
-                SteamID64 authorID = ctx.zbsResult.sid();
-                ModFlags flags = ctx.zbsResult.flags();
-                ModApprovals.SignatureGate gate = ModApprovals.signatureGate(ctx.zbsResult);
-                boolean invalidSig = ModApprovals.zbsInvalidSignature(ctx.zbsResult);
-                if (invalidSig) {
-                    invalidSignatureHashes.add(ctx.hash);
-                }
-                JarBatchApprovalProtocol.Entry.ZBSignature zbs = new JarBatchApprovalProtocol.Entry.ZBSignature(
-                    flags.hasAll(MF_SIGNED, MF_VALID),
-                    authorID,
-                    flags.hasAll(MF_SIGNED, MF_VALID) ? ModApprovals.authorDisplayName(authorID, knownAuthorsBySteamId) : ctx.zbsResult.notice(),
-                    invalidSig
-                );
-                // For an invalid signature only a denial or an explicit "load anyway as unsigned" counts.
-                Boolean decision = ModApprovals.effectiveDecision(approvals, ctx.hash, gate);
-                if (decision == null) {
-                    // When force-dialog skips applySessionDecisions, still surface session decisions
-                    // so the user sees their earlier choices pre-filled in the dialog.
-                    decision = ModApprovals.effectiveDecision(lc.sessionJarDecisions, ctx.hash, gate);
-                }
-                if (!lc.forceApprovalDialog && !ctx.steamBanned && zbs.valid() && ModApprovals.isAuthorTrusted(authorID)) {
-                    // Auto-approve for this session only — trusted-author approvals are not persisted
-                    // because the trust comes from the author record, not the specific JAR hash.
-                    approvals.put(ctx.hash, Boolean.TRUE);
-                    registerPreloadOnAllow(ctx.modId, jModInfo, ctx.jarPath, true);
-                    continue;
-                }
-                if (!lc.forceApprovalDialog && !ctx.steamBanned) {
-                    if (decision != null) {
-                        // A saved (or this-session) decision skips the dialog, so register the preload here:
-                        // otherwise only the trusted-author and dialog paths ever add it, and a moved jar stays stale.
-                        if (Boolean.TRUE.equals(decision)) {
-                            registerPreloadOnAllow(ctx.modId, jModInfo, ctx.jarPath,
-                                zbs.valid() && !ModApprovals.zbsBlocked(ctx.zbsResult));
-                        }
-                        continue;
-                    }
-                }
-                ModFlags entryFlags = new ModFlags(ModApprovals.isDecisionStored(ctx.hash, decision) ? MF_PERSIST : MF_NONE);
-                if (gate == ModApprovals.SignatureGate.BLOCKED) {
-                    entryFlags = entryFlags.with(ModFlags.MF_SIG_BLOCKED);
-                }
-                if (gate == ModApprovals.SignatureGate.INVALID_NEEDS_EXPLICIT && decision == null) {
-                    decision = Boolean.FALSE; // default choice for an invalid signature is Deny
-                }
-                if (zbs.valid() && authorID != null && ModApprovals.isAuthorTrusted(authorID) && !ctx.steamBanned) {
-                    entryFlags = entryFlags.with(MF_TRUST_AUTHOR);
-                }
-                final boolean bHasManifestPreload = PreloadMods.hasManifestPreload(ctx.jarPath);
-                if (jModInfo.javaPreload() && zbs.valid() && bHasManifestPreload) {
-                    entryFlags = entryFlags.with(MF_PRELOAD);
-                } else if (jModInfo.javaPreload() || bHasManifestPreload) {
-                    Logger.warn(ctx.modId + ": javaPreload=" + jModInfo.javaPreload() + ", hasManifestPreload=" + bHasManifestPreload
-                        + ", zbs.valid()=" + zbs.valid());
-                }
-                batchEntries.add(new JarBatchApprovalProtocol.Entry(
-                    ctx.modId,
-                    ctx.workshopItemId,
-                    ctx.jarPath,
-                    jModInfo.infPath(),
-                    ctx.hash,
-                    date,
-                    decision,
-                    entryFlags,
-                    modDisplay,
-                    zbs,
-                    steamBan
-                ));
             }
             if (!batchEntries.isEmpty()) {
                 if (lc.hasDoLoadingText) {
@@ -396,154 +434,205 @@ final class ModListLoader {
             }
         }
 
-        for (int i = 0; i < jModInfos.size(); i++) {
-            JavaModInfo jModInfo = jModInfos.get(i);
-            ModCtx ctx = modContexts.get(i);
-            boolean shouldSkip = false;
-            String skipReason = "";
-
-            // Skip ourselves - we're loaded as a Java agent, not through normal mod loading.
-            // Upstream ZombieBuddy's mod (javaPkgName me.zed_0xff.zombie_buddy) lands here too: its jar is never loaded.
-            StructuralSkip structural = structuralSkips.get(i);
-            if (structural == StructuralSkip.SELF_OR_UPSTREAM) {
-                shouldSkip = true;
-                skipReason = " (loaded as Java agent, skipping normal mod loading)" + SelfUpdater.getExclusionReasonSuffix(ctx.jarPath);
-                if (ModIdentity.isLegacyModId(ctx.modId) || ModIdentity.LEGACY_JAVA_PKG.equals(jModInfo.javaPkgName())) {
-                    skipReason = " (upstream ZombieBuddy mod: its Java code is not loaded, " + ModIdentity.DISPLAY_NAME + " is the active agent)";
-                    Logger.warn("Upstream ZombieBuddy mod is enabled together with " + ModIdentity.DISPLAY_NAME
-                        + ". Its Java code is not loaded. " + ModIdentity.DISPLAY_NAME + " is a separate fork: mods must"
-                        + " require " + ModIdentity.MOD_ID + ". Disable or unsubscribe ZombieBuddy.");
+        /**
+         * The dialog entry for one jar (structurally loadable, readable), or null when no dialog is needed: a trusted
+         * author's valid jar is allowed for this session, and a saved or this-session decision is kept (both register
+         * the preload on allow). Adds the jar's hash to {@code invalidSignatureHashes} when its signature is invalid.
+         */
+        JarBatchApprovalProtocol.Entry pendingEntry(JavaModInfo jModInfo, ModCtx ctx, Set<String> invalidSignatureHashes) {
+            Date date = null; // ctx.jarPath is a readable file here: its hash is not null
+            try { date = new Date(Files.getLastModifiedTime(ctx.jarPath()).toMillis()); } catch (IOException ignored) {}
+            String modDisplay = modDisplayName(jModInfo, ctx.modId());
+            JarBatchApprovalProtocol.Entry.SteamBan steamBan = ctx.steamBanned()
+                ? new JarBatchApprovalProtocol.Entry.SteamBan(ctx.banInfo() != null ? ctx.banInfo().reason() : "")
+                : null;
+            SteamID64 authorID = ctx.zbsResult().sid();
+            ModFlags flags = ctx.zbsResult().flags();
+            ModApprovals.SignatureGate gate = ModApprovals.signatureGate(ctx.zbsResult());
+            boolean invalidSig = ModApprovals.zbsInvalidSignature(ctx.zbsResult());
+            if (invalidSig) {
+                invalidSignatureHashes.add(ctx.hash());
+            }
+            JarBatchApprovalProtocol.Entry.ZBSignature zbs = new JarBatchApprovalProtocol.Entry.ZBSignature(
+                flags.hasAll(MF_SIGNED, MF_VALID),
+                authorID,
+                flags.hasAll(MF_SIGNED, MF_VALID) ? ModApprovals.authorDisplayName(authorID, knownAuthorsBySteamId) : ctx.zbsResult().notice(),
+                invalidSig
+            );
+            // For an invalid signature only a denial or an explicit "load anyway as unsigned" counts.
+            Boolean decision = ModApprovals.effectiveDecision(approvals, ctx.hash(), gate);
+            if (decision == null) {
+                // When force-dialog skips applySessionDecisions, still surface session decisions
+                // so the user sees their earlier choices pre-filled in the dialog.
+                decision = ModApprovals.effectiveDecision(lc.sessionJarDecisions, ctx.hash(), gate);
+            }
+            if (!lc.forceApprovalDialog && !ctx.steamBanned() && zbs.valid() && ModApprovals.isAuthorTrusted(authorID)) {
+                // Auto-approve for this session only — trusted-author approvals are not persisted
+                // because the trust comes from the author record, not the specific JAR hash.
+                approvals.put(ctx.hash(), Boolean.TRUE);
+                registerPreloadOnAllow(ctx.modId(), jModInfo, ctx.jarPath(), true);
+                return null;
+            }
+            if (!lc.forceApprovalDialog && !ctx.steamBanned()) {
+                if (decision != null) {
+                    // A saved (or this-session) decision skips the dialog, so register the preload here:
+                    // otherwise only the trusted-author and dialog paths ever add it, and a moved jar stays stale.
+                    if (Boolean.TRUE.equals(decision)) {
+                        registerPreloadOnAllow(ctx.modId(), jModInfo, ctx.jarPath(),
+                            zbs.valid() && !ModApprovals.zbsBlocked(ctx.zbsResult()));
+                    }
+                    return null;
                 }
             }
-
-            // Check if this mod's package name appears in a later mod
-            if (structural == StructuralSkip.OVERRIDDEN_BY_LATER) {
-                shouldSkip = true;
-                skipReason = " (package " + jModInfo.javaPkgName() + " is overridden by later mod)";
+            ModFlags entryFlags = new ModFlags(ModApprovals.isDecisionStored(ctx.hash(), decision) ? MF_PERSIST : MF_NONE);
+            if (gate == ModApprovals.SignatureGate.BLOCKED) {
+                entryFlags = entryFlags.with(ModFlags.MF_SIG_BLOCKED);
             }
-
-            if (!shouldSkip && ctx.steamBanned) {
-                shouldSkip = true;
-                skipReason = " (Steam Workshop mod is banned" + (!Utils.isBlank(ctx.banInfo.reason()) ? ": " + ctx.banInfo.reason() : "") + ", modId=" + ctx.modId + ")";
+            if (gate == ModApprovals.SignatureGate.INVALID_NEEDS_EXPLICIT && decision == null) {
+                decision = Boolean.FALSE; // default choice for an invalid signature is Deny
             }
-
-            ModFlags flags = ctx.zbsResult == ZBSVerifier.CheckResult.DISABLED ? ModFlags.EMPTY : ctx.zbsResult.flags();
-            ModApprovals.SignatureGate gate = ModApprovals.signatureGate(ctx.zbsResult);
-            if (!shouldSkip && gate == ModApprovals.SignatureGate.BLOCKED) {
-                shouldSkip = true;
-                skipReason = " (" + ctx.zbsResult.blockReason()
-                    + (ModApprovals.zbsInvalidSignature(ctx.zbsResult) ? "; block_invalid_signatures=true" : "")
-                    + ", modId=" + ctx.modId + ")";
+            if (zbs.valid() && authorID != null && ModApprovals.isAuthorTrusted(authorID) && !ctx.steamBanned()) {
+                entryFlags = entryFlags.with(MF_TRUST_AUTHOR);
             }
-            if (!shouldSkip && gate == ModApprovals.SignatureGate.INVALID_NEEDS_EXPLICIT
-                    && !approvals.isLoadAsUnsigned(ctx.hash)) {
-                shouldSkip = true;
-                skipReason = " (" + ctx.zbsResult.blockReason() + "; not approved to load anyway as unsigned, modId="
-                    + ctx.modId + ")";
+            final boolean bHasManifestPreload = PreloadMods.hasManifestPreload(ctx.jarPath());
+            if (jModInfo.javaPreload() && zbs.valid() && bHasManifestPreload) {
+                entryFlags = entryFlags.with(MF_PRELOAD);
+            } else if (jModInfo.javaPreload() || bHasManifestPreload) {
+                Logger.warn(ctx.modId() + ": javaPreload=" + jModInfo.javaPreload() + ", hasManifestPreload=" + bHasManifestPreload
+                    + ", zbs.valid()=" + zbs.valid());
             }
+            return new JarBatchApprovalProtocol.Entry(
+                ctx.modId(),
+                ctx.workshopItemId(),
+                ctx.jarPath(),
+                jModInfo.infPath(),
+                ctx.hash(),
+                date,
+                decision,
+                entryFlags,
+                modDisplay,
+                zbs,
+                steamBan
+            );
+        }
 
-            if (flags.hasAll(MF_VALID, MF_SIGNED) && ModApprovals.isAuthorTrusted(ctx.zbsResult.uploaderID())) {
+        /** Step 4: decide per jar whether it loads, and record its status keyed by the canonical jar path. */
+        void decide() {
+            for (int i = 0; i < jModInfos.size(); i++) {
+                JavaModInfo jModInfo = jModInfos.get(i);
+                ModCtx ctx = modContexts.get(i);
+                ModApprovals.SignatureGate gate = ModApprovals.signatureGate(ctx.zbsResult());
+                String skipReason = skipReason(structuralSkips.get(i), jModInfo, ctx, gate, approvals, lc.jarPolicy);
+                boolean shouldSkip = skipReason != null;
+                if (skipReason == null) {
+                    skipReason = "";
+                }
+
+                Path canonicalJarPath = null;
+                if (ctx.jarPath() != null) {
+                    try {
+                        canonicalJarPath = ctx.jarPath().toRealPath();
+                    } catch (IOException e) {
+                        Logger.error("Cannot resolve canonical path for " + ctx.jarPath() + ": " + e);
+                        shouldSkip = true;
+                        skipReason = " (cannot resolve JAR path)";
+                    }
+                }
+
+                Decision d = new Decision(shouldSkip, skipReason, canonicalJarPath);
+                decisions.add(d);
+                if (canonicalJarPath != null) {
+                    recordStatus(ctx, gate, d);
+                }
+            }
+        }
+
+        /** Records the load state (flags, reason, decision) of one resolved jar in {@code lc.jarLoadStatus}. */
+        void recordStatus(ModCtx ctx, ModApprovals.SignatureGate gate, Decision d) {
+            Path canonicalJarPath = d.canonicalJarPath();
+            ModFlags flags = ctx.zbsResult() == ZBSVerifier.CheckResult.DISABLED ? ModFlags.EMPTY : ctx.zbsResult().flags();
+            if (flags.hasAll(MF_VALID, MF_SIGNED) && ModApprovals.isAuthorTrusted(ctx.zbsResult().uploaderID())) {
                 flags = flags.with(MF_TRUST_AUTHOR);
             }
 
-            // Enforce Java JAR policy for new/changed binaries.
-            if (!shouldSkip && !ModApprovals.isJarAllowedByPolicy(ctx.modId, jModInfo, approvals, ctx.hash, gate)) {
-                shouldSkip = true;
-                skipReason = " (blocked by policy=" + lc.jarPolicy + ", modId=" + ctx.modId + ")";
-            }
-
-            Path canonicalJarPath = null;
-            if (ctx.jarPath != null) {
-                try {
-                    canonicalJarPath = ctx.jarPath.toRealPath();
-                } catch (IOException e) {
-                    Logger.error("Cannot resolve canonical path for " + ctx.jarPath + ": " + e);
-                    shouldSkip = true;
-                    skipReason = " (cannot resolve JAR path)";
+            Boolean decision = null;
+            if (ctx.hash() != null) {
+                decision = approvals.get(ctx.hash());
+                if (ModApprovals.isDecisionStored(ctx.hash(), decision)) {
+                    flags = flags.with(MF_PERSIST);
                 }
             }
+            if (!d.skip()) {
+                flags = flags.with(MF_ACTIVE);
+            }
 
-            shouldSkipList.add(shouldSkip);
-            skipReasons.add(skipReason);
-            canonicalJarPaths.add(canonicalJarPath);
+            // merge in "sticky" flags like MF_ACTIVE or MF_PRELOAD
+            Loader.JavaModLoadState prev = lc.jarLoadStatus.get(canonicalJarPath);
+            if (prev != null) {
+                flags = flags.merge(prev.flags().getSticky());
+            }
+            String reason = statusReason(d, gate);
+            if (lc.disabledJars.contains(canonicalJarPath)) {
+                // turned off earlier this run by a failed patch check; it stays off until restart
+                flags = flags.without(MF_ACTIVE).with(ModFlags.MF_PATCH_FAILED);
+                reason = Loader.STATUS_PATCH_FAILED;
+            }
+            lc.jarModIds.put(canonicalJarPath, ctx.modId());
 
-            if (canonicalJarPath != null) {
-                Boolean decision = null;
-                if (ctx.hash != null) {
-                    decision = approvals.get(ctx.hash);
-                    if (ModApprovals.isDecisionStored(ctx.hash, decision)) {
-                        flags = flags.with(MF_PERSIST);
+            lc.jarLoadStatus.put(canonicalJarPath, new Loader.JavaModLoadState(
+                ctx.modId(),
+                canonicalJarPath,
+                flags,
+                reason,
+                ctx.hash(),
+                decision
+            ));
+        }
+
+        /** Step 5: save the approvals store if it changed, and the config (trusted authors, preloads) if dirty. */
+        void persist() {
+            if (lc.modApprovalsDirty
+                && (!storedEntriesBefore.equals(lc.storedEntries)
+                    || lc.storedEntries.size() != storedEntriesBefore.size())) {
+                ModApprovalsStore.FileData dataToSave = new ModApprovalsStore.FileData();
+                dataToSave.mods = new ArrayList<>(lc.storedEntries);
+                ModApprovalsStore.save(dataToSave);
+            }
+            lc.saveConfigIfDirty();
+        }
+
+        /** Step 6: log the excluded and remaining mods, load the remaining jars, publish the patch report. */
+        void load() {
+            if (!decisions.isEmpty()) {
+                // Print excluded mods first
+                for (int i = 0; i < jModInfos.size(); i++) {
+                    if (decisions.get(i).skip()) {
+                        Logger.info("Excluded: " + jModInfos.get(i).infPath().toAbsolutePath() + decisions.get(i).skipReason());
                     }
                 }
-                if (!shouldSkip) {
-                    flags = flags.with(MF_ACTIVE);
-                }
 
-                // merge in "sticky" flags like MF_ACTIVE or MF_PRELOAD
-                Loader.JavaModLoadState prev = lc.jarLoadStatus.get(canonicalJarPath);
-                if (prev != null) {
-                    flags = flags.merge(prev.flags().getSticky());
+                // Build list of mods that will be loaded
+                ArrayList<JavaModInfo> modsToLoad = new ArrayList<>();
+                for (int i = 0; i < jModInfos.size(); i++) {
+                    if (!decisions.get(i).skip()) {
+                        modsToLoad.add(jModInfos.get(i));
+                    }
                 }
-                String reason = shouldSkip ? skipReason.trim()
-                    : (gate == ModApprovals.SignatureGate.INVALID_NEEDS_EXPLICIT ? "loaded as unsigned (INVALID signature, your explicit choice)" : "loaded");
-                if (lc.disabledJars.contains(canonicalJarPath)) {
-                    // turned off earlier this run by a failed patch check; it stays off until restart
-                    flags = flags.without(MF_ACTIVE).with(ModFlags.MF_PATCH_FAILED);
-                    reason = Loader.STATUS_PATCH_FAILED;
-                }
-                lc.jarModIds.put(canonicalJarPath, ctx.modId);
-
-                lc.jarLoadStatus.put(canonicalJarPath, new Loader.JavaModLoadState(
-                    ctx.modId,
-                    canonicalJarPath,
-                    flags,
-                    reason,
-                    ctx.hash,
-                    decision
-                ));
+                Logger.info("java mod list after processing:");
+                JarLoader.printModList(modsToLoad);
             }
-        }
 
-        // Save if anything changed
-        if (lc.modApprovalsDirty
-            && (!storedEntriesBefore.equals(lc.storedEntries)
-                || lc.storedEntries.size() != storedEntriesBefore.size())) {
-            ModApprovalsStore.FileData dataToSave = new ModApprovalsStore.FileData();
-            dataToSave.mods = new ArrayList<>(lc.storedEntries);
-            ModApprovalsStore.save(dataToSave);
-        }
-        lc.saveConfigIfDirty();
-
-        if (!shouldSkipList.isEmpty()) {
-            // Print excluded mods first
+            // Load only the mods that should be loaded
             for (int i = 0; i < jModInfos.size(); i++) {
-                if (shouldSkipList.get(i)) {
-                    JavaModInfo jModInfo = jModInfos.get(i);
-                    String reason = skipReasons.get(i);
-                    Logger.info("Excluded: " + jModInfo.infPath().toAbsolutePath() + reason);
+                Decision d = decisions.get(i);
+                if (!d.skip()) {
+                    // the status (MF_ACTIVE) is keyed by the canonical path; loadModJar marks it failed on false
+                    Path jar = d.canonicalJarPath() != null ? d.canonicalJarPath() : jModInfos.get(i).jarPath();
+                    JarLoader.loadModJar(jar, jModInfos.get(i).javaPkgName(), modContexts.get(i).hash(),
+                        Loader.Phase.MAIN, modContexts.get(i).modId());
                 }
             }
-
-            // Build list of mods that will be loaded
-            ArrayList<JavaModInfo> modsToLoad = new ArrayList<>();
-            for (int i = 0; i < jModInfos.size(); i++) {
-                if (!shouldSkipList.get(i)) {
-                    modsToLoad.add(jModInfos.get(i));
-                }
-            }
-            Logger.info("java mod list after processing:");
-            JarLoader.printModList(modsToLoad);
+            lc.patchReport.publish();
         }
-
-        // Load only the mods that should be loaded
-        for (int i = 0; i < jModInfos.size(); i++) {
-            if (!shouldSkipList.get(i)) {
-                // the status (MF_ACTIVE) is keyed by the canonical path; loadModJar marks it failed on false
-                Path jar = canonicalJarPaths.get(i) != null ? canonicalJarPaths.get(i) : jModInfos.get(i).jarPath();
-                JarLoader.loadModJar(jar, jModInfos.get(i).javaPkgName(), modContexts.get(i).hash,
-                    Loader.Phase.MAIN, modContexts.get(i).modId);
-            }
-        }
-        lc.patchReport.publish();
     }
 }

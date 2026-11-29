@@ -30,7 +30,6 @@ final class JarLoader {
     private JarLoader() {}
 
     static final String BUNDLED_PATCHES_JAR = "patches.jar";
-    static final String BUNDLED_EXPERIMENTAL_JAR = "experimental.jar";
 
     private static Path embeddedJarKey(String resourceName) {
         return Path.of(resourceName);
@@ -123,7 +122,7 @@ final class JarLoader {
                         ? Pipeline.transformPatchJar(jarBytes, packageName)
                         : Pipeline.transformPatchJar(cacheKey, packageName);
                 modLoader = shouldMergePatchJar(cacheKey, jarBytes)
-                        ? ModJarInjector.injectMerged(transformed)
+                        ? ModJarInjector.injectMerged(transformed, cacheKey)
                         : ModJarInjector.inject(transformed);
                 lc.modLoaders.put(cacheKey, modLoader);
                 lc.transformedJars.put(cacheKey, transformed);

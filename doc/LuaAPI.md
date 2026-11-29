@@ -46,9 +46,10 @@ print(info.filename, info.line)  -- e.g. "media/lua/client/SomeMod.lua", 42
 
 ---
 
-## KRLZomBud.Watches (Experimental)
+## KRLZomBud.Watches (KRL DevTools)
 
-Hook any Java method and log its calls and arguments.
+Hook any Java method and log its calls and arguments. Comes with the KRL DevTools mod and needs `devtools=true`
+(see [CommandLine.md](CommandLine.md#devtools)).
 
 | Method | Description |
 |--------|-------------|

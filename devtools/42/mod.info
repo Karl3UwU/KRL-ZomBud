@@ -1,0 +1,10 @@
+name=KRL DevTools
+id=KRLDevTools
+author=Karl3UwU (based on ZombieBuddy by Zed)
+url=https://github.com/Karl3UwU/KRL-ZomBud
+description=Developer tools for KRL ZomBud: Lua HTTP API, method Watches, log overlay, event and packet logs, debug Lua globals. For mod developers; start the game with devtools=true to use all of it.
+require=\KRLZomBud
+
+javaJarFile=media/java/KRLDevTools.jar
+javaPkgName=io.github.karl3uwu.zombud.devtools
+KRLVersionMin=0.1.0-alpha

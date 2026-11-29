@@ -70,6 +70,17 @@ public final class LoaderContext {
     /** Agent arguments ({@code -javaagent:KRLZomBud.jar=k=v,...} plus {@code prop_prefix} system properties). */
     final Map<String, String> arguments = new ConcurrentHashMap<>();
 
+    /** Set once by {@link #configDir()}; later changes to {@link #arguments} don't move it. */
+    private Path configDir;
+
+    /**
+     * The developer tools mod may use {@link io.github.karl3uwu.zombud.api.DevAccess}: agent argument
+     * {@code devtools=true} or {@code "devtools": true} in {@code config.json}. Fixed at premain.
+     */
+    volatile boolean devtoolsEnabled = false;
+    /** Grants already logged by {@link DevAccessGate} ("what caller"), so each is logged once. */
+    final Set<String> devAccessLogged = ConcurrentHashMap.newKeySet();
+
     volatile int verbosity = 0;
 
     // ---- config (~/.krl_zombud/config.json) -----------------------------------------------------------------
@@ -125,7 +136,9 @@ public final class LoaderContext {
 
     /** Mod id per loaded jar key, for messages; falls back to the package name. */
     final Map<Path, String> jarModIds = new ConcurrentHashMap<>();
-    /** Jars embedded in the agent (patches.jar, experimental.jar): a failed check skips only that patch. */
+    /** Jar key per class defined by {@link ModJarInjector#injectMerged}: which mod jar a class came from. */
+    final Map<Class<?>, Path> definedClasses = new ConcurrentHashMap<>();
+    /** Jars embedded in the agent (patches.jar): a failed check skips only that patch. */
     final Set<Path> bundledJars = ConcurrentHashMap.newKeySet();
     /** Jars whose Java side was turned off by a failed required patch check. */
     final Set<Path> disabledJars = ConcurrentHashMap.newKeySet();
@@ -198,12 +211,28 @@ public final class LoaderContext {
         hasDoLoadingText = value;
     }
 
-    public Instrumentation instrumentation() {
+    /** Package-private: mods get the handle only through {@link io.github.karl3uwu.zombud.api.DevAccess}. */
+    Instrumentation instrumentation() {
         return instrumentation;
     }
 
-    public String argument(String key) {
+    String argument(String key) {
         return key == null ? null : arguments.get(key);
+    }
+
+    /**
+     * The config directory ({@code config_dir} argument, else {@code ~/.krl_zombud}), worked out on the first call
+     * and fixed from then on. {@link Agent#premain} calls it right after reading the arguments, so nothing that
+     * changes the argument map later can move where config, approvals and keys are read from.
+     */
+    synchronized Path configDir() {
+        if (configDir == null) {
+            String configured = arguments.get("config_dir");
+            configDir = configured != null && !configured.trim().isEmpty()
+                ? Path.of(configured.trim())
+                : ConfigDirMigration.defaultDir();
+        }
+        return configDir;
     }
 
     public int verbosity() {

@@ -157,21 +157,22 @@ class InvalidSignatureOverrideTest {
     }
 
     @Test
-    void storedFile_roundTrip_onlyExplicitEntriesCount() {
+    void storedFile_roundTrip_onlyExplicitEntriesCount() throws Exception {
         String json = "{\"formatVersion\":2,\"mods\":["
             + "{\"id\":\"a\",\"jar_hash\":\"" + "1".repeat(64) + "\",\"decision\":true},"
             + "{\"id\":\"b\",\"jar_hash\":\"" + "2".repeat(64) + "\",\"decision\":true,\"load_as_unsigned\":true},"
             + "{\"id\":\"c\",\"jar_hash\":\"" + "3".repeat(64) + "\",\"decision\":false,\"load_as_unsigned\":true}]}";
-        ModApprovalsStore.FileData data = KrlGson.PRETTY.fromJson(json, ModApprovalsStore.FileData.class);
+        ModApprovalsStore.FileData data = ModApprovalsStore.parse(null, json);
         JarDecisionTable t = ModApprovals.buildJarDecisionTable(data.mods);
         assertFalse(t.isLoadAsUnsigned("1".repeat(64)));
         assertTrue(t.isLoadAsUnsigned("2".repeat(64)));
         assertFalse(t.isLoadAsUnsigned("3".repeat(64)), "a denial is never a load-as-unsigned");
-        String out = KrlGson.PRETTY.toJson(data);
+        String out = ModApprovalsStore.toJson(data);
         assertEquals(2, out.split("load_as_unsigned", -1).length - 1, "the mark survives a save");
 
-        ModApprovalsStore.ModEntry plain = new ModApprovalsStore.ModEntry("x", null, HASH, true, null, null);
-        assertFalse(KrlGson.PRETTY.toJson(plain).contains("load_as_unsigned"), "omitted for normal decisions");
+        ModApprovalsStore.FileData plainData = new ModApprovalsStore.FileData();
+        plainData.mods.add(new ModApprovalsStore.ModEntry("x", null, HASH, true, null, null));
+        assertFalse(ModApprovalsStore.toJson(plainData).contains("load_as_unsigned"), "omitted for normal decisions");
     }
 
     @Test
