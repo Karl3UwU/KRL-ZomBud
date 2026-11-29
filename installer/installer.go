@@ -355,7 +355,7 @@ func install() operationResult {
 			fmt.Printf("[!] Error updating ProjectZomboid64.json: %v\n", err)
 			return resultFailed
 		}
-		reportChange(updatedJSON, "Updated ProjectZomboid64.json for normal launcher mode", "ProjectZomboid64.json already contains the " + PRODUCT_NAME + " agent.")
+		reportChange(updatedJSON, "Updated ProjectZomboid64.json for normal launcher mode", "ProjectZomboid64.json already contains the "+PRODUCT_NAME+" agent.")
 	}
 
 	if targets.alternateBatch {
@@ -364,7 +364,7 @@ func install() operationResult {
 			fmt.Printf("[!] Error updating ProjectZomboid64.bat: %v\n", err)
 			return resultFailed
 		}
-		reportChange(updatedBatch, "Updated ProjectZomboid64.bat for alternative launcher mode", "ProjectZomboid64.bat already contains the " + PRODUCT_NAME + " agent.")
+		reportChange(updatedBatch, "Updated ProjectZomboid64.bat for alternative launcher mode", "ProjectZomboid64.bat already contains the "+PRODUCT_NAME+" agent.")
 	}
 
 	if targets.steamLaunchOptions {
@@ -453,7 +453,7 @@ func buildUninstallPlan(pzPath string, steamPath string) (uninstallPlan, error) 
 	}
 
 	jsonPath := filepath.Join(pzPath, "ProjectZomboid64.json")
-	hasJSON, err := jsonLauncherHasZombieBuddy(jsonPath)
+	hasJSON, err := jsonLauncherHasAgent(jsonPath)
 	if err != nil {
 		return uninstallPlan{}, fmt.Errorf("checking ProjectZomboid64.json: %v", err)
 	}
@@ -462,7 +462,7 @@ func buildUninstallPlan(pzPath string, steamPath string) (uninstallPlan, error) 
 	}
 
 	batchPath := filepath.Join(pzPath, "ProjectZomboid64.bat")
-	hasBatch, err := batchFileHasZombieBuddy(batchPath)
+	hasBatch, err := batchFileHasAgent(batchPath)
 	if err != nil {
 		return uninstallPlan{}, fmt.Errorf("checking ProjectZomboid64.bat: %v", err)
 	}
@@ -805,39 +805,18 @@ func unpatchJSONLauncher(pzPath string) (bool, error) {
 }
 
 func updateJSONLauncherVMArgs(path string, install bool) (bool, error) {
-	var changed bool
-	return updateJSONLauncher(path, func(cfg *launcherConfig) bool {
-		if install {
-			cfg.VMArgs, changed = addZombieBuddyVMArg(cfg.VMArgs)
-		} else {
-			cfg.VMArgs, changed = removeZombieBuddyVMArg(cfg.VMArgs)
-		}
-		return changed
-	})
+	if install {
+		return updateJSONLauncher(path, addAgentVMArg)
+	}
+	return updateJSONLauncher(path, removeAgentVMArg)
 }
 
-func updateJSONLauncher(path string, mutate func(*launcherConfig) bool) (bool, error) {
+func jsonLauncherHasAgent(path string) (bool, error) {
 	cfg, found, err := readJSONLauncher(path)
 	if err != nil || !found {
 		return false, err
 	}
-	if !mutate(&cfg) {
-		return false, nil
-	}
-	output, err := json.MarshalIndent(cfg, "", "\t")
-	if err != nil {
-		return false, err
-	}
-	output = append(output, '\n')
-	return true, os.WriteFile(path, output, 0644)
-}
-
-func jsonLauncherHasZombieBuddy(path string) (bool, error) {
-	cfg, found, err := readJSONLauncher(path)
-	if err != nil || !found {
-		return false, err
-	}
-	return hasZombieBuddyVMArg(cfg.VMArgs), nil
+	return hasAgentVMArg(cfg.VMArgs), nil
 }
 
 func readJSONLauncher(path string) (launcherConfig, bool, error) {
@@ -856,19 +835,19 @@ func readJSONLauncher(path string) (launcherConfig, bool, error) {
 	return cfg, true, nil
 }
 
-// addZombieBuddyVMArg adds the agent hook, first removing a legacy -javaagent:ZombieBuddy.jar entry so the JVM
+// addAgentVMArg adds the agent hook, first removing a legacy -javaagent:ZombieBuddy.jar entry so the JVM
 // doesn't start two agents.
-func addZombieBuddyVMArg(args []string) ([]string, bool) {
+func addAgentVMArg(args []string) ([]string, bool) {
 	args, removedLegacy := filterVMArgs(args, isLegacyJavaAgentOption)
 	for _, arg := range args {
-		if isZombieBuddyJavaOption(arg) {
+		if isAgentLibOption(arg) {
 			return args, removedLegacy
 		}
 	}
 	return append([]string{ZB_LAUNCH_ARG}, args...), true
 }
 
-func hasZombieBuddyVMArg(args []string) bool {
+func hasAgentVMArg(args []string) bool {
 	for _, arg := range args {
 		if isAgentHookOption(arg) {
 			return true
@@ -877,7 +856,7 @@ func hasZombieBuddyVMArg(args []string) bool {
 	return false
 }
 
-func removeZombieBuddyVMArg(args []string) ([]string, bool) {
+func removeAgentVMArg(args []string) ([]string, bool) {
 	return filterVMArgs(args, isAgentHookOption)
 }
 
@@ -908,9 +887,9 @@ func unpatchBatchFile(pzPath string) (bool, error) {
 func updateBatchJavaOptions(path string, install bool) (bool, error) {
 	return updateBatchJavaOptionsValue(path, func(currentValue string) (string, bool) {
 		if install {
-			return addZombieBuddyJavaOption(currentValue)
+			return addAgentJavaOption(currentValue)
 		}
-		return removeZombieBuddyJavaOption(currentValue)
+		return removeAgentJavaOption(currentValue)
 	}, install)
 }
 
@@ -963,12 +942,12 @@ func updateBatchJavaOptionsValue(path string, mutate func(string) (string, bool)
 	return true, os.WriteFile(path, []byte(strings.Join(lines, newline)), 0644)
 }
 
-func batchFileHasZombieBuddy(path string) (bool, error) {
+func batchFileHasAgent(path string) (bool, error) {
 	value, found, err := readBatchJavaOptions(path)
 	if err != nil || !found {
 		return false, err
 	}
-	return containsZombieBuddyJavaOption(value), nil
+	return containsAgentJavaOption(value), nil
 }
 
 func readBatchJavaOptions(path string) (string, bool, error) {
@@ -1002,11 +981,11 @@ func javaOptionsAssignment(line string) (int, int, bool) {
 	return keyStart, keyStart + len(prefix), true
 }
 
-// addZombieBuddyJavaOption adds the agent hook to _JAVA_OPTIONS, first removing a legacy -javaagent:ZombieBuddy.jar.
-func addZombieBuddyJavaOption(options string) (string, bool) {
+// addAgentJavaOption adds the agent hook to _JAVA_OPTIONS, first removing a legacy -javaagent:ZombieBuddy.jar.
+func addAgentJavaOption(options string) (string, bool) {
 	options, removedLegacy := filterJavaOptions(options, isLegacyJavaAgentOption)
 	for _, field := range strings.Fields(options) {
-		if isZombieBuddyJavaOption(field) {
+		if isAgentLibOption(field) {
 			return options, removedLegacy
 		}
 	}
@@ -1016,7 +995,7 @@ func addZombieBuddyJavaOption(options string) (string, bool) {
 	return ZB_LAUNCH_ARG + " " + options, true
 }
 
-func removeZombieBuddyJavaOption(options string) (string, bool) {
+func removeAgentJavaOption(options string) (string, bool) {
 	return filterJavaOptions(options, isAgentHookOption)
 }
 
@@ -1037,7 +1016,7 @@ func filterJavaOptions(options string, drop func(string) bool) (string, bool) {
 	return strings.Join(filtered, " "), true
 }
 
-func containsZombieBuddyJavaOption(options string) bool {
+func containsAgentJavaOption(options string) bool {
 	for _, field := range strings.Fields(options) {
 		if isAgentHookOption(field) {
 			return true
@@ -1046,8 +1025,8 @@ func containsZombieBuddyJavaOption(options string) bool {
 	return false
 }
 
-// isZombieBuddyJavaOption matches the -agentlib:zbNative hook that this installer writes.
-func isZombieBuddyJavaOption(value string) bool {
+// isAgentLibOption matches the -agentlib:zbNative hook that this installer writes.
+func isAgentLibOption(value string) bool {
 	return value == ZB_LAUNCH_ARG || strings.HasPrefix(value, ZB_LAUNCH_ARG+"=")
 }
 
@@ -1058,7 +1037,7 @@ func isLegacyJavaAgentOption(value string) bool {
 
 // isAgentHookOption matches every hook that install replaces and uninstall removes.
 func isAgentHookOption(value string) bool {
-	return isZombieBuddyJavaOption(value) || isLegacyJavaAgentOption(value)
+	return isAgentLibOption(value) || isLegacyJavaAgentOption(value)
 }
 
 func copyFile(src, dst string) error {
@@ -1139,7 +1118,7 @@ func steamLaunchOptionRemovalPlan(steamPath string) ([]string, error) {
 		if entry.IsDir() {
 			localConfigPath := filepath.Join(userdataPath, entry.Name(), "config", "localconfig.vdf")
 			if _, err := os.Stat(localConfigPath); err == nil {
-				has, err := vdfHasZombieBuddyLaunchOptions(localConfigPath)
+				has, err := vdfHasAgentLaunchOptions(localConfigPath)
 				if err != nil {
 					fmt.Printf("[?] skipping Steam launch options for user %s: %v\n", entry.Name(), err)
 					continue
@@ -1165,14 +1144,14 @@ func patchVDF(path string) (bool, error) {
 
 	currentOptions := launchOptionsFromConfig(pz)
 
-	newOptions, changed := installZombieBuddyLaunchOptions(currentOptions)
-	if !changed {
+	if _, changed := installAgentLaunchOptions(currentOptions); !changed {
 		fmt.Println("[-] Launch options already contain the " + PRODUCT_NAME + " agent.")
 		return false, nil
 	}
 
 	waitForSteamToClose("launch option update")
-	return true, manualPatchVDF(path, currentOptions, newOptions)
+	// Re-read inside the edit: Steam rewrites localconfig.vdf when it exits, so the value read above may be stale.
+	return editVDFLaunchOptions(path, installAgentLaunchOptions)
 }
 
 func unpatchVDF(path string, waitForSteam bool) (bool, error) {
@@ -1181,23 +1160,22 @@ func unpatchVDF(path string, waitForSteam bool) (bool, error) {
 		return false, err
 	}
 
-	newOptions, changed := stripZombieBuddyLaunchOptions(currentOptions)
-	if !changed {
+	if _, changed := stripAgentLaunchOptions(currentOptions); !changed {
 		return false, nil
 	}
 
 	if waitForSteam {
 		waitForSteamToClose("launch option update")
 	}
-	return true, manualPatchVDF(path, currentOptions, newOptions)
+	return editVDFLaunchOptions(path, stripAgentLaunchOptions)
 }
 
-func vdfHasZombieBuddyLaunchOptions(path string) (bool, error) {
+func vdfHasAgentLaunchOptions(path string) (bool, error) {
 	currentOptions, err := readPZLaunchOptions(path)
 	if err != nil {
 		return false, err
 	}
-	return hasZombieBuddyLaunchOptions(currentOptions), nil
+	return hasAgentLaunchOptions(currentOptions), nil
 }
 
 func readPZLaunchOptions(path string) (string, error) {
@@ -1259,9 +1237,9 @@ func formatMapKeys(m map[string]interface{}) string {
 	return strings.Join(keys, ", ")
 }
 
-// addZombieBuddyLaunchOptions prepends the ZombieBuddy agent to existing Steam launch options, preserving them.
+// addAgentLaunchOptions prepends the agent hook to existing Steam launch options, preserving them.
 // With a "%command%" wrapper form the agent goes right after it, because only what follows %command% is passed to the game.
-func addZombieBuddyLaunchOptions(options string) string {
+func addAgentLaunchOptions(options string) string {
 	options = strings.TrimSpace(options)
 	if options == "" {
 		return ZB_LAUNCH_OPTIONS
@@ -1277,14 +1255,14 @@ func addZombieBuddyLaunchOptions(options string) string {
 	return ZB_LAUNCH_OPTIONS + " " + options
 }
 
-// installZombieBuddyLaunchOptions removes a legacy -javaagent:ZombieBuddy.jar hook and adds the agent hook if it
+// installAgentLaunchOptions removes a legacy -javaagent:ZombieBuddy.jar hook and adds the agent hook if it
 // is missing. It reports whether the options changed.
-func installZombieBuddyLaunchOptions(options string) (string, bool) {
+func installAgentLaunchOptions(options string) (string, bool) {
 	cleaned, removedLegacy := stripLaunchOptions(options, steamLegacyJavaAgentLaunchOptionPattern)
 	if steamAgentLibLaunchOptionPattern.MatchString(cleaned) {
 		return cleaned, removedLegacy
 	}
-	return addZombieBuddyLaunchOptions(cleaned), true
+	return addAgentLaunchOptions(cleaned), true
 }
 
 // escapeVDFString escapes a value for writing between double quotes in a VDF file; the parser unescapes \\ and \" on read.
@@ -1292,13 +1270,13 @@ func escapeVDFString(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s)
 }
 
-func hasZombieBuddyLaunchOptions(options string) bool {
-	_, changed := stripZombieBuddyLaunchOptions(options)
+func hasAgentLaunchOptions(options string) bool {
+	_, changed := stripAgentLaunchOptions(options)
 	return changed
 }
 
-// stripZombieBuddyLaunchOptions removes both the agent hook and a legacy -javaagent:ZombieBuddy.jar hook.
-func stripZombieBuddyLaunchOptions(options string) (string, bool) {
+// stripAgentLaunchOptions removes both the agent hook and a legacy -javaagent:ZombieBuddy.jar hook.
+func stripAgentLaunchOptions(options string) (string, bool) {
 	stripped, changedAgentLib := stripLaunchOptions(options, steamAgentLibLaunchOptionPattern)
 	stripped, changedLegacy := stripLaunchOptions(stripped, steamLegacyJavaAgentLaunchOptionPattern)
 	if !changedAgentLib && !changedLegacy {
@@ -1346,55 +1324,4 @@ func navigateMap(m map[string]interface{}, path ...string) (map[string]interface
 		}
 	}
 	return current, nil
-}
-
-func manualPatchVDF(path, oldOpts, newOpts string) error {
-	newOpts = escapeVDFString(newOpts)
-	input, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-
-	lines := strings.Split(string(input), "\n")
-	foundApp := false
-	inApp := 0
-
-	var output []string
-	launchOptionsFound := false
-
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-
-		if !foundApp && (strings.EqualFold(trimmed, "\""+PZ_APP_ID+"\"") || strings.EqualFold(trimmed, PZ_APP_ID)) {
-			foundApp = true
-		}
-
-		if foundApp {
-			if strings.Contains(line, "{") {
-				inApp++
-			}
-			if strings.Contains(line, "}") {
-				inApp--
-				if inApp == 0 {
-					if !launchOptionsFound {
-						// Add launch options before closing the app block
-						output = append(output, fmt.Sprintf("\t\t\t\t\t\"LaunchOptions\"\t\t\"%s\"", newOpts))
-					}
-					foundApp = false
-				}
-			}
-
-			if inApp > 0 && strings.Contains(strings.ToLower(trimmed), "\"launchoptions\"") {
-				// Replace existing launch options
-				parts := strings.SplitN(line, "\"", 4)
-				if len(parts) >= 4 {
-					line = parts[0] + "\"" + parts[1] + "\"" + parts[2] + "\"" + newOpts + "\""
-					launchOptionsFound = true
-				}
-			}
-		}
-		output = append(output, line)
-	}
-
-	return os.WriteFile(path, []byte(strings.Join(output, "\n")), 0644)
 }

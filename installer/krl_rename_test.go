@@ -97,46 +97,46 @@ func TestLegacyCoreFilesAreCleanedUp(t *testing.T) {
 }
 
 func TestJSONVMArgsReplaceLegacyJavaAgent(t *testing.T) {
-	args, changed := addZombieBuddyVMArg([]string{"-javaagent:ZombieBuddy.jar", "-Xmx3072m"})
+	args, changed := addAgentVMArg([]string{"-javaagent:ZombieBuddy.jar", "-Xmx3072m"})
 	if !changed || !reflect.DeepEqual(args, []string{ZB_LAUNCH_ARG, "-Xmx3072m"}) {
 		t.Fatalf("add = %v, %v", args, changed)
 	}
 
-	args, changed = addZombieBuddyVMArg([]string{ZB_LAUNCH_ARG, "-javaagent:ZombieBuddy.jar=verbosity=1", "-Xmx3072m"})
+	args, changed = addAgentVMArg([]string{ZB_LAUNCH_ARG, "-javaagent:ZombieBuddy.jar=verbosity=1", "-Xmx3072m"})
 	if !changed || !reflect.DeepEqual(args, []string{ZB_LAUNCH_ARG, "-Xmx3072m"}) {
 		t.Fatalf("add with both hooks = %v, %v", args, changed)
 	}
 
-	args, changed = addZombieBuddyVMArg([]string{ZB_LAUNCH_ARG, "-Xmx3072m"})
+	args, changed = addAgentVMArg([]string{ZB_LAUNCH_ARG, "-Xmx3072m"})
 	if changed || !reflect.DeepEqual(args, []string{ZB_LAUNCH_ARG, "-Xmx3072m"}) {
 		t.Fatalf("already installed = %v, %v", args, changed)
 	}
 
-	if !hasZombieBuddyVMArg([]string{"-javaagent:ZombieBuddy.jar"}) {
+	if !hasAgentVMArg([]string{"-javaagent:ZombieBuddy.jar"}) {
 		t.Fatal("uninstall must notice a legacy -javaagent hook")
 	}
-	args, changed = removeZombieBuddyVMArg([]string{"-javaagent:ZombieBuddy.jar", ZB_LAUNCH_ARG, "-Xmx3072m"})
+	args, changed = removeAgentVMArg([]string{"-javaagent:ZombieBuddy.jar", ZB_LAUNCH_ARG, "-Xmx3072m"})
 	if !changed || !reflect.DeepEqual(args, []string{"-Xmx3072m"}) {
 		t.Fatalf("remove = %v, %v", args, changed)
 	}
 
 	// Other agents are not ours to touch.
-	args, changed = removeZombieBuddyVMArg([]string{"-javaagent:Other.jar"})
+	args, changed = removeAgentVMArg([]string{"-javaagent:Other.jar"})
 	if changed || !reflect.DeepEqual(args, []string{"-javaagent:Other.jar"}) {
 		t.Fatalf("unrelated agent = %v, %v", args, changed)
 	}
 }
 
 func TestBatchJavaOptionsReplaceLegacyJavaAgent(t *testing.T) {
-	got, changed := addZombieBuddyJavaOption("-javaagent:ZombieBuddy.jar -Xmx3072m")
+	got, changed := addAgentJavaOption("-javaagent:ZombieBuddy.jar -Xmx3072m")
 	if !changed || got != ZB_LAUNCH_ARG+" -Xmx3072m" {
 		t.Fatalf("add = %q, %v", got, changed)
 	}
-	got, changed = removeZombieBuddyJavaOption("-javaagent:ZombieBuddy.jar " + ZB_LAUNCH_ARG + " -Xmx3072m")
+	got, changed = removeAgentJavaOption("-javaagent:ZombieBuddy.jar " + ZB_LAUNCH_ARG + " -Xmx3072m")
 	if !changed || got != "-Xmx3072m" {
 		t.Fatalf("remove = %q, %v", got, changed)
 	}
-	if !containsZombieBuddyJavaOption("-javaagent:ZombieBuddy.jar") {
+	if !containsAgentJavaOption("-javaagent:ZombieBuddy.jar") {
 		t.Fatal("uninstall must notice a legacy -javaagent hook")
 	}
 }
@@ -154,17 +154,17 @@ func TestSteamLaunchOptionsReplaceLegacyJavaAgent(t *testing.T) {
 		{"-debug", ZB_LAUNCH_OPTIONS + " -debug", true},
 	}
 	for _, tt := range tests {
-		got, changed := installZombieBuddyLaunchOptions(tt.input)
+		got, changed := installAgentLaunchOptions(tt.input)
 		if got != tt.want || changed != tt.changed {
 			t.Fatalf("install(%q) = %q, %v; want %q, %v", tt.input, got, changed, tt.want, tt.changed)
 		}
 	}
 
-	stripped, changed := stripZombieBuddyLaunchOptions("-javaagent:ZombieBuddy.jar -- -debug")
+	stripped, changed := stripAgentLaunchOptions("-javaagent:ZombieBuddy.jar -- -debug")
 	if !changed || stripped != "-debug" {
 		t.Fatalf("strip legacy = %q, %v", stripped, changed)
 	}
-	stripped, changed = stripZombieBuddyLaunchOptions("-javaagent:Other.jar -debug")
+	stripped, changed = stripAgentLaunchOptions("-javaagent:Other.jar -debug")
 	if changed || !strings.Contains(stripped, "-javaagent:Other.jar") {
 		t.Fatalf("unrelated agent must stay, got %q, %v", stripped, changed)
 	}
