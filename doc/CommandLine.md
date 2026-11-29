@@ -1,6 +1,6 @@
-# ZombieBuddy Command-Line Parameters
+# KRL ZomBud Command-Line Parameters
 
-ZombieBuddy accepts configuration parameters through the Java agent argument string. Parameters are passed as `key=value` pairs separated by commas.
+KRL ZomBud accepts configuration parameters through the Java agent argument string. Parameters are passed as `key=value` pairs separated by commas.
 
 ---
 
@@ -48,7 +48,7 @@ Can also be set via the `KRL_VERBOSITY` environment variable (overrides the comm
 
 ### policy
 
-Controls how ZombieBuddy handles unknown or changed Java mod JARs.
+Controls how KRL ZomBud handles unknown or changed Java mod JARs.
 
 | Value | Description |
 |-------|-------------|
@@ -81,7 +81,28 @@ Controls whether mods without ZBS signatures are allowed.
 -javaagent:KRLZomBud.jar=allow_unsigned_mods=false --
 ```
 
-> **Note:** Invalid signatures (present `.zbs` but verification fails) are always blocked when ZBS verification is enabled.
+> **Note:** Invalid signatures (a `.zbs` file that doesn't match the jar or the author's key) are never loaded
+> automatically: see `block_invalid_signatures` below. A signature that can't be checked because of a network error or
+> Steam rate limit is not treated as invalid. See [SecurityModel.md](SecurityModel.md).
+
+### block_invalid_signatures
+
+What happens to a jar whose `.zbs` signature is invalid (the jar was changed, the signature is for another jar, the
+key doesn't match, the signer isn't the Workshop uploader, the `.zbs` is malformed).
+
+| Value | Description |
+|-------|-------------|
+| `false` | (default) The jar is shown in the approval dialog with a strong warning, denied by default. It loads only if you explicitly choose "Load anyway as unsigned" for that exact jar (SHA-256). Saved approvals, trusted authors and `policy=allow-all` never load it on their own; with `policy=deny-new` it stays blocked. |
+| `true` | Always block such jars; the dialog offers no way to load them. |
+
+The usual place to set it is the launcher's **Settings** page ("Hard-block mods with an invalid signature"), which
+writes `"block_invalid_signatures": true` to `~/.krl_zombud/config.json`; you can also edit that file by hand. The
+agent argument can only make it stricter: if either the argument or `config.json` says `true`, invalid signatures are
+blocked.
+
+```
+-javaagent:KRLZomBud.jar=block_invalid_signatures=true --
+```
 
 ---
 
@@ -106,7 +127,7 @@ Selects the UI for Java mod approval dialogs.
 
 ### http_client_timeout
 
-Timeout in seconds for HTTP connections and requests. Applies to all outbound HTTP calls: Steam Workshop API, Steam profile pages, and the GitHub authors list.
+Timeout in seconds for HTTP connections and requests. Applies to all outbound HTTP calls: the Steam Workshop API and Steam profile pages. (The author registry is bundled in the jar and never downloaded.)
 
 | Value | Description |
 |-------|-------------|
@@ -123,7 +144,7 @@ Timeout in seconds for HTTP connections and requests. Applies to all outbound HT
 
 ### http_cache_ttl
 
-Time-to-live in seconds for the in-memory HTTP response cache. Applies to all outbound HTTP calls: Steam Workshop API, Steam profile pages, and the GitHub authors list.
+Time-to-live in seconds for the in-memory HTTP response cache. Applies to all outbound HTTP calls: the Steam Workshop API and Steam profile pages. (The author registry is bundled in the jar and never downloaded.)
 
 | Value | Description |
 |-------|-------------|

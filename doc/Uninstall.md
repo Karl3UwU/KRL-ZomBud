@@ -1,4 +1,4 @@
-# Uninstalling ZombieBuddy
+# Uninstalling KRL ZomBud
 
 ## Windows
 
@@ -6,7 +6,7 @@ You can uninstall automatically by running `KRLZomBudInstaller.exe` again and ch
 
 Manual uninstall:
 
-1. Open Project Zomboid properties in Steam and remove the ZombieBuddy launch option:
+1. Open Project Zomboid properties in Steam and remove the KRL ZomBud launch option:
 
    ```
    -agentlib:zbNative ... --
@@ -24,7 +24,7 @@ Manual uninstall:
 
 ## macOS / Linux
 
-1. Open Project Zomboid properties in Steam and remove the ZombieBuddy launch option:
+1. Open Project Zomboid properties in Steam and remove the KRL ZomBud launch option:
 
    ```
    -javaagent:KRLZomBud.jar ... --

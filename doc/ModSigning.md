@@ -1,8 +1,9 @@
 # Mod Signing
 
-Mod signing is ZombieBuddy's way to verify that a Java mod JAR was approved by the author key it claims to come from.
+Mod signing is KRL ZomBud's way (inherited from ZombieBuddy) to verify that a Java mod JAR was approved by the author key it claims to come from.
 
-It is not a safety guarantee. It is an identity and integrity check.
+It is not a safety guarantee. It is an identity and integrity check. For the full picture of what KRL ZomBud does and
+does not protect against, see [SecurityModel.md](SecurityModel.md).
 
 ---
 
@@ -13,14 +14,14 @@ A signed Java mod has two files:
 - `YourMod.jar` - the Java code that will be loaded.
 - `YourMod.jar.zbs` - a small signature file next to the JAR.
 
-ZombieBuddy checks that:
+KRL ZomBud checks that:
 
 1. The `.zbs` file names a Steam author ID.
 2. The JAR's SHA-256 hash matches the signed payload.
 3. The signature was made by a public key associated with that Steam author ID.
 4. If the mod is installed from Steam Workshop and the uploader ID is known, the signer Steam ID matches the Workshop item uploader.
 
-If all checks pass, ZombieBuddy knows: this exact JAR was signed by a key associated with that author identity.
+If all checks pass, KRL ZomBud knows: this exact JAR was signed by a key associated with that author identity.
 
 ---
 
@@ -54,7 +55,7 @@ A malicious author can sign malicious code. A signature only says who signed the
 
 Signing does not prove that the code was reviewed.
 
-ZombieBuddy does not inspect source code, decompile JARs, or judge behavior.
+KRL ZomBud does not inspect source code, decompile JARs, or judge behavior.
 
 Signing does not protect users if the author's private key is stolen.
 
@@ -62,13 +63,13 @@ If a private key leaks, someone else may be able to sign files as that author un
 
 Signing does not automatically make unsigned mods bad.
 
-Unsigned mods may be legitimate, especially during development or before an author has set up signing. ZombieBuddy can still ask users to approve unsigned mods depending on policy.
+Unsigned mods may be legitimate, especially during development or before an author has set up signing. KRL ZomBud can still ask users to approve unsigned mods depending on policy.
 
 ---
 
 ## Why Steam Identity Is Used
 
-The public key alone is hard for users to understand. A SteamID64 gives ZombieBuddy a stable author identity to show and store trust against.
+The public key alone is hard for users to understand. A SteamID64 gives KRL ZomBud a stable author identity to show and store trust against.
 
 Steam identity is used for:
 
@@ -85,7 +86,7 @@ Important: Steam identity is not magic security. It answers "is this the same au
 
 ## Known Authors And `authors.json`
 
-ZombieBuddy can load a known authors list from `authors.json`. Entries look like:
+KRL ZomBud can load a known authors list from `authors.json`. Entries look like:
 
 ```json
 {
@@ -97,9 +98,9 @@ ZombieBuddy can load a known authors list from `authors.json`. Entries look like
 
 `authors.json` is a generated, signed file. Its source of truth is the `authors/` directory, which holds one JSON file per author (e.g. `authors/author-name.json`). The `authors.json` file is rebuilt from `authors/*.json` and re-signed whenever the mod is built.
 
-This list gives ZombieBuddy a stable mapping from SteamID64 to display name and public signing keys. KRL ZomBud reads only the copy of `authors.json` bundled in its jar and checks its signature; it does not download the list at startup (upstream ZombieBuddy synced it from GitHub). New entries reach players with the next release. If the bundled list is missing or its signature fails, the list is empty: unknown authors stay unknown and are never treated as trusted.
+This list gives KRL ZomBud a stable mapping from SteamID64 to display name and public signing keys. KRL ZomBud reads only the copy of `authors.json` bundled in its jar and checks its signature; it does not download the list at startup (upstream ZombieBuddy synced it from GitHub). New entries reach players with the next release. If the bundled list is missing or its signature fails, the list is empty: unknown authors stay unknown and are never treated as trusted.
 
-When an author has keys in `authors.json`, those keys are authoritative. ZombieBuddy tries them before falling back to reading `JavaModZBS:<key>` from the author's Steam profile.
+When an author has keys in `authors.json`, those keys are authoritative. KRL ZomBud tries them before falling back to reading `JavaModZBS:<key>` from the author's Steam profile.
 
 Authors who want to keep their Steam profile private can submit a pull request to add their SteamID64, display name, and public key instead of publishing `JavaModZBS:<key>` on their profile. Do this by adding a new file to `authors/` (named after the author, e.g. `authors/author-name.json`), not by editing `authors.json` directly — that file is regenerated from `authors/` and any direct edits to it will be overwritten.
 
@@ -109,19 +110,19 @@ Steam display names are not reliable author identities.
 
 They can change at any time, may contain formatting or confusing impersonation text, and may be unavailable due to privacy settings, network failures, rate limits, or Steam pages returning different content. A live profile name is therefore not a good thing to store as a trust label.
 
-The stable identity is the SteamID64. `authors.json` provides a curated human-readable name for that stable ID. If no known name is available, ZombieBuddy can still show the raw SteamID64.
+The stable identity is the SteamID64. `authors.json` provides a curated human-readable name for that stable ID. If no known name is available, KRL ZomBud can still show the raw SteamID64.
 
 ---
 
 ## What Is Signed
 
-ZombieBuddy signs a canonical payload based on:
+KRL ZomBud signs a canonical payload based on:
 
 ```text
 ZBS:<SteamID64>:<JAR_SHA256>
 ```
 
-The same author may need to use the same signed JAR in local installs, test uploads, mirrors, or multiple Workshop items. When a Workshop uploader ID is available, ZombieBuddy checks it separately against the signer SteamID64.
+The same author may need to use the same signed JAR in local installs, test uploads, mirrors, or multiple Workshop items. When a Workshop uploader ID is available, KRL ZomBud checks it separately against the signer SteamID64.
 
 ---
 
@@ -150,7 +151,7 @@ Users and mod packs should distribute the `.zbs` file together with the JAR. If 
 
 The author keeps a private key locally. This key should not be shared or committed to a repository.
 
-The public key is published so ZombieBuddy can verify signatures. ZombieBuddy can read it from:
+The public key is published so KRL ZomBud can verify signatures. KRL ZomBud can read it from:
 
 - the known authors list, or
 - the author's Steam profile summary as `JavaModZBS:<64 hex public key>`
@@ -161,11 +162,11 @@ The private key signs mod JARs. The public key verifies them.
 
 ## Trust Author
 
-When ZombieBuddy shows a signed mod, the user may choose to trust the author.
+When KRL ZomBud shows a signed mod, the user may choose to trust the author.
 
 If the user trusts the author:
 
-- ZombieBuddy records trust for that author's SteamID64.
+- KRL ZomBud records trust for that author's SteamID64.
 - Future JARs signed by that author can be allowed automatically.
 - The JAR still has to verify cryptographically.
 
@@ -184,6 +185,10 @@ Common signature failure cases:
 - The Steam profile key is malformed.
 - The signer SteamID64 does not match the Workshop item uploader.
 - The author's private key or configured SteamID64 is wrong.
+
+All of these block the jar. A Steam profile that can't be loaded because of a network error or a Steam rate limit is
+different: the jar is not blocked, it just isn't treated as verified and goes through normal approval. See
+[SecurityModel.md](SecurityModel.md#when-a-signature-check-fails).
 
 ---
 
