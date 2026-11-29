@@ -22,8 +22,14 @@ import io.github.karl3uwu.zombud.api.Env;
 public final class DevTools {
     private static final AtomicBoolean started = new AtomicBoolean(false);
     private static volatile Map<String, String> args = Map.of();
+    /** True once DevAccess handed over the agent arguments. */
+    private static volatile boolean granted;
 
     private DevTools() {}
+
+    static boolean isStarted() {
+        return started.get();
+    }
 
     static void init() {
         if (!started.compareAndSet(false, true)) {
@@ -32,18 +38,31 @@ public final class DevTools {
         if (DevAccess.isEnabled()) {
             try {
                 args = DevAccess.arguments();
+                granted = true;
             } catch (SecurityException e) {
                 Logger.error("[KRLDevTools] " + e.getMessage());
             }
+        }
+        logStatus();
+
+        JavaStateDumper.init();
+        WatchesAPI.init();
+        startHttpServer();
+    }
+
+    /**
+     * Logs whether developer access is on. {@link PreMain} runs before the game opens console.txt, so its lines only
+     * reach the stdout console; {@link Main} calls this again so the state is in the game's log too.
+     */
+    static void logStatus() {
+        if (granted) {
+            Logger.info("[KRLDevTools] developer access is on (devtools=true): HTTP Lua API, Watches, lua_init_script"
+                + " and window_title are available.");
         } else {
             Logger.warn("[KRLDevTools] developer access is off: start the game with devtools=true (or set "
                 + "\"devtools\": true in ~/.krl_zombud/config.json, or use the launcher's Settings page). Until then "
                 + "the HTTP Lua API, Watches, lua_init_script and window_title don't work.");
         }
-
-        JavaStateDumper.init();
-        WatchesAPI.init();
-        startHttpServer();
     }
 
     /** An agent argument, or null (also when developer access is off). Read by patch advice, so public. */
