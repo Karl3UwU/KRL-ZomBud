@@ -2,3 +2,6 @@ plugins {
     // Downloads the JDK requested by java.toolchain (25 by default) when no matching local JDK is installed.
     id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
 }
+
+// krl-core: mod.info, versions, resolver; shared by the agent and the launcher. Builds without the game jar.
+include 'core'

@@ -31,8 +31,15 @@
       }
     },
     "stageFile": { "$ref": "#/$defs/absPath", "description": "File the loader appends \"<ISO time> <stage>\" lines to." },
-    "reportDir": { "$ref": "#/$defs/absPath", "description": "Directory for patch-report.json." }
+    "reportDir": { "$ref": "#/$defs/absPath", "description": "Directory for patch-report.json." },
+    "modSource": {
+      "enum": ["session", "game"],
+      "default": "session",
+      "description": "Who decides the mod list. session: the mods array. game: the game's own active mod list and the usual in-game Java loading; mods must then be empty."
+    }
   },
+  "if": { "properties": { "modSource": { "const": "game" } }, "required": ["modSource"] },
+  "then": { "properties": { "mods": { "maxItems": 0 } } },
   "$defs": {
     "nonEmpty": { "type": "string", "minLength": 1, "pattern": "\\S" },
     "absPath": {

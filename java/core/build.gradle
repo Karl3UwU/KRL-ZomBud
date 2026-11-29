@@ -1,0 +1,30 @@
+// krl-core: plain Java shared by the launcher and the agent (mod.info, versions, mod lists, the resolver,
+// approvals file). No dependencies and nothing from the game, so it builds and tests anywhere (CI included).
+plugins {
+    id 'java-library'
+}
+
+def DEFAULT_JVM = 25
+
+repositories {
+    mavenCentral()
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of((project.findProperty('javaVersion') ?: DEFAULT_JVM).toInteger())
+    }
+}
+
+dependencies {
+    testImplementation 'org.junit.jupiter:junit-jupiter:6.1.3'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:6.1.3'
+}
+
+tasks.named('test', Test) {
+    useJUnitPlatform()
+    testLogging {
+        events 'failed'
+        exceptionFormat 'full'
+    }
+}

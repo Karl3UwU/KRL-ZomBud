@@ -90,7 +90,7 @@ public class ZomBud {
 
     /**
      * Lua: {@code KRLZomBud.getSession()}. nil outside session mode or when the file couldn't be used; otherwise
-     * a table with id, gameBuild, safeMode, error (string or nil), intent {kind, save, server, address} and mods
+     * a table with id, gameBuild, safeMode, modSource ("session" or "game"), error (string or nil), intent {kind, save, server, address} and mods
      * (list of ids). The intent is recorded only; nothing acts on it yet.
      */
     public static KahluaTable getSession() {
@@ -100,6 +100,7 @@ public class ZomBud {
         t.rawset("id", s.id());
         t.rawset("gameBuild", s.gameBuild());
         t.rawset("safeMode", s.safeMode());
+        t.rawset("modSource", s.usesGameModList() ? "game" : "session");
         String error = io.github.karl3uwu.zombud.SessionLoader.sessionError();
         if (error != null) t.rawset("error", error);
         var intent = LuaManager.platform.newTable();
@@ -112,6 +113,26 @@ public class ZomBud {
         int i = 1;
         for (String id : s.modIds()) mods.rawset(Double.valueOf(i++), id);
         t.rawset("mods", mods);
+        return t;
+    }
+
+    /** Lua: {@code KRLZomBud.sessionControlsMods()}: the launcher chose the mods (the in-game mods menus are off). */
+    public static boolean sessionControlsMods() {
+        return io.github.karl3uwu.zombud.SessionLoader.controlsMods() && io.github.karl3uwu.zombud.SessionLoader.session() != null;
+    }
+
+    /**
+     * Lua: {@code KRLZomBud.takeSessionIntent()}: {@code {kind, save, server, address}} the first time it's called in a
+     * game started by the launcher with the mods chosen there; nil afterwards and otherwise.
+     */
+    public static KahluaTable takeSessionIntent() {
+        var intent = io.github.karl3uwu.zombud.SessionLua.takeIntent();
+        if (intent == null || intent.kind() == null) return null;
+        var t = LuaManager.platform.newTable();
+        t.rawset("kind", intent.kind().name().toLowerCase(java.util.Locale.ROOT));
+        if (intent.save() != null) t.rawset("save", intent.save());
+        if (intent.server() != null) t.rawset("server", intent.server());
+        if (intent.address() != null) t.rawset("address", intent.address());
         return t;
     }
 

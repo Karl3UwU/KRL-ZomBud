@@ -137,7 +137,9 @@ Events.OnMainMenuEnter.Add(checkKRLZomBudInstallation)
 
 -- Session mode (started by a launcher): stage markers for the launcher's stage file.
 -- The loader writes premain, mods-loaded and quit itself; these two come from the standard Lua events.
+-- In launcher sessions the agent's own session.lua writes them (KRLZomBud_SessionLua); don't write them twice.
 local function markSessionStage(stage)
+    if KRLZomBud_SessionLua then return end
     if KRLZomBud and KRLZomBud.isSessionMode and KRLZomBud.isSessionMode() and KRLZomBud.markSessionStage then
         KRLZomBud.markSessionStage(stage)
     end

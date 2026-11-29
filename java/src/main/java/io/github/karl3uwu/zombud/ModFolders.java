@@ -9,8 +9,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Finds installed mods the way the game does, without the game running: local {@code <user dir>/mods}, the
@@ -31,7 +29,6 @@ public final class ModFolders {
     /** {@code dir}: the folder for the chosen build (version folder, else common, else the mod folder). */
     public record FoundMod(String id, Long workshopId, Path dir, List<FoundJar> jars) {}
 
-    private static final Pattern VERSION_DIR = Pattern.compile("(\\d+)(?:\\.(\\d+))?(?:\\.(\\d+))?");
 
     /** Mod roots to scan, in the order the game prefers them (local first). */
     public static List<Path> modRoots(Path userDir, Path gameDir) {
@@ -114,43 +111,9 @@ public final class ModFolders {
         return new FoundMod(id, workshopIdOf(modFolder), chosen.toAbsolutePath().normalize(), List.copyOf(jars));
     }
 
-    /** Highest {@code N[.M[.P]]} folder not newer than {@code gameBuild}; null when there is none. */
+    /** Highest {@code N[.M[.P]]} folder not newer than {@code gameBuild}; null when there is none (shared with the launcher). */
     static Path bestVersionDir(Path modFolder, String gameBuild) {
-        int[] game = parseVersion(gameBuild);
-        Path best = null;
-        int[] bestV = null;
-        try (DirectoryStream<Path> dirs = Files.newDirectoryStream(modFolder, Files::isDirectory)) {
-            for (Path d : dirs) {
-                int[] v = parseVersion(d.getFileName().toString());
-                if (v == null) continue;
-                if (game != null && compare(v, game) > 0) continue;
-                if (bestV == null || compare(v, bestV) > 0) {
-                    best = d;
-                    bestV = v;
-                }
-            }
-        } catch (IOException ignored) {
-        }
-        return best;
-    }
-
-    private static int[] parseVersion(String s) {
-        if (s == null) return null;
-        Matcher m = VERSION_DIR.matcher(s.trim());
-        if (!m.matches()) return null;
-        return new int[] {
-            Integer.parseInt(m.group(1)),
-            m.group(2) != null ? Integer.parseInt(m.group(2)) : 0,
-            m.group(3) != null ? Integer.parseInt(m.group(3)) : 0,
-        };
-    }
-
-    private static int compare(int[] a, int[] b) {
-        for (int i = 0; i < 3; i++) {
-            int c = Integer.compare(a[i], b[i]);
-            if (c != 0) return c;
-        }
-        return 0;
+        return io.github.karl3uwu.zombud.core.ModScanner.bestVersionDir(modFolder, gameBuild);
     }
 
     static String readModInfoId(Path modInfo) {

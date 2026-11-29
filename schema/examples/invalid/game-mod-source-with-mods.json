@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "s1",
+  "created": "2026-11-29T01:02:03Z",
+  "gameBuild": "42.22.2",
+  "loaderVersion": "0.1.0-alpha",
+  "intent": { "kind": "new" },
+  "mods": [ { "id": "A", "dir": "/home/player/Zomboid/mods/A" } ],
+  "modSource": "game",
+  "safeMode": false,
+  "coreFixes": { "enabled": true },
+  "stageFile": "/home/player/.krl_zombud/sessions/s1.stage",
+  "reportDir": "/home/player/.krl_zombud/sessions"
+}
