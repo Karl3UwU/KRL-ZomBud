@@ -53,8 +53,8 @@ public final class UiPreview {
 
         // one pack opened, a well-documented mod selected (description and posters), a row under the mouse
         SwingUtilities.invokeAndWait(() -> {
-            List<HomeWindow.Pack> packs = home.previewPacks();
-            HomeWindow.Pack pack = packs.stream().filter(p -> p.source().equals(HomeWindow.FROM_GAME_PRESET)).findFirst()
+            List<HomeModel.Pack> packs = home.previewPacks();
+            HomeModel.Pack pack = packs.stream().filter(p -> p.source().equals(HomeModel.FROM_GAME_PRESET)).findFirst()
                 .orElse(packs.isEmpty() ? null : packs.get(0));
             if (pack != null) home.openPack(pack);
             selectRichMod(home.previewDetailBrowser());
@@ -116,7 +116,7 @@ public final class UiPreview {
 
         // the approval prompt
         Object[] options = {"Allow", "Don't allow", "Cancel"};
-        JOptionPane approval = new JOptionPane(HomeWindow.approvalMessage(List.of(
+        JOptionPane approval = new JOptionPane(LaunchFlow.approvalMessage(List.of(
             new String[] {"Better FPS", "BetterFPS.jar", "3fa1c09b77e2"},
             new String[] {"Real Limbs", "RealLimbs.jar", "a90c44d2e1b5"})),
             JOptionPane.WARNING_MESSAGE, JOptionPane.YES_NO_CANCEL_OPTION, null, options, options[2]);
