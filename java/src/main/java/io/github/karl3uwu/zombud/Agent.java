@@ -158,7 +158,7 @@ public class Agent {
 
         Logger.debug("system classloader: " + _systemLoader);
         Logger.debug("Agent  classloader: " + Agent.class.getClassLoader());
-        Logger.debug("ZB     classloader: " + ZomBud.class.getClassLoader());
+        Logger.debug("KRL    classloader: " + ZomBud.class.getClassLoader());
 
         // Session mode (launcher session file) replaces the preload list and the in-game Java loading path.
         if (!SessionLoader.premain(LoaderContext.current())) {

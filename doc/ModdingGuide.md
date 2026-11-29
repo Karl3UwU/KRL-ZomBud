@@ -37,7 +37,7 @@ KRLVersionMax=3.9.9
 | `require=\KRLZomBud` | Declares dependency on KRL ZomBud. (`require=\ZombieBuddy` is upstream's id and is not accepted; see [RENAME.md](RENAME.md).) |
 | `javaJarFile` | Path to your JAR file relative to the mod version directory. **Required** for Java code. |
 | `javaPkgName` | The package name for your Main class and patches. **Mandatory** if `javaJarFile` is specified. |
-| `KRLVersionMin` | (Optional) Minimum KRL ZomBud version required (inclusive; `3.0.0-beta3` counts as below `3.0.0`) |
+| `KRLVersionMin` | (Optional) Minimum KRL ZomBud version required (inclusive; `0.1.0-alpha` counts as below `0.1.0`) |
 | `KRLVersionMax` | (Optional) Maximum KRL ZomBud version required (inclusive) |
 | `javaPreload` | (Optional) Set to `true` to request early loading. The JAR must also be signed and declare preload support in its manifest. |
 
@@ -57,11 +57,11 @@ to `javaJarFile`, `KRLVersionMin`, and `KRLVersionMax` to declare additional can
 
 ```ini
 javaJarFile=media/java/YourMod.jar
-KRLVersionMin=3.0.0
-KRLVersionMax=3.0.9
+KRLVersionMin=0.1.0
+KRLVersionMax=0.1.9
 
 javaJarFile2=media/java/YourMod-new.jar
-KRLVersionMin2=3.1.0
+KRLVersionMin2=0.2.0
 ```
 
 - The suffix-less entry is equivalent to suffix `0`.
@@ -69,8 +69,8 @@ KRLVersionMin2=3.1.0
 - At load time, candidates are evaluated in ascending suffix order; the first one whose
   `KRLVersionMin`/`KRLVersionMax` range covers the running KRL ZomBud version (and whose path matches
   the current client/server platform) is used.
-- Both bounds are inclusive. A prerelease sorts before its release: `3.0.0-beta3` is below `3.0.0`, so
-  `KRLVersionMin=3.0.0` does not match a `3.0.0-beta3` build, and `KRLVersionMax=3.0.0` does.
+- Both bounds are inclusive. A prerelease sorts before its release: `0.1.0-alpha` is below `0.1.0`, so
+  `KRLVersionMin=0.1.0` does not match a `0.1.0-alpha` build, and `KRLVersionMax=0.1.0` does.
 - Keys are case-insensitive. ZombieBuddy's `ZBVersionMin`/`ZBVersionMax` keys are not read.
 
 ### Important notes

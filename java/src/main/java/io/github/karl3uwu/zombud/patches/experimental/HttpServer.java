@@ -268,7 +268,7 @@ public class HttpServer {
     private static ExecutorService httpExecutor() {
         AtomicInteger seq = new AtomicInteger();
         ThreadFactory factory = r -> {
-            Thread t = new Thread(r, "ZB-HTTP-" + seq.incrementAndGet());
+            Thread t = new Thread(r, "KRL-HTTP-" + seq.incrementAndGet());
             t.setDaemon(true);
             return t;
         };

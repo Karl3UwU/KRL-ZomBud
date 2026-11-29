@@ -55,8 +55,9 @@ import io.github.karl3uwu.zombud.api.Exposer;
 
 The old keys are not read; a mod that still uses them loads with no version range. The per-jar numeric suffix works
 as before (see [Multiple JARs per mod](ModdingGuide.md#multiple-jars-per-mod-supporting-several-krl-zombud-api-versions)).
-Version ranges now order prereleases correctly: `3.0.0-beta3` is below `3.0.0`, so `KRLVersionMin=3.0.0` doesn't match
-a beta build. KRL ZomBud continues ZombieBuddy's numbering for now (`java/VERSION`, currently `3.0.0-beta3`).
+Version ranges now order prereleases correctly: `0.1.0-alpha` is below `0.1.0`, so `KRLVersionMin=0.1.0` doesn't match
+an alpha build. KRL ZomBud has its own numbering, starting at `0.1.0-alpha` (`java/VERSION`); 1.0 will mark the frozen
+API. ZombieBuddy's version numbers (2.x, 3.x) don't apply to it.
 
 `javaJarFile`, `javaPkgName` and `javaPreload` are unchanged.
 
