@@ -8,10 +8,18 @@ import static io.github.karl3uwu.zombud.ModFlags.*;
 
 import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters;
 import org.bouncycastle.crypto.signers.Ed25519Signer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.sun.net.httpserver.HttpServer;
+
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -174,6 +182,158 @@ class ZBSVerifierTest {
         ZBSVerifier.Verification result = new ZBSVerifier.InvalidSignature(AUTHOR_ID, "Long explanation.");
 
         assertEquals("Invalid signature.\nLong explanation.", ZBSVerifier.noticeForUi(result));
+    }
+
+    // ---- Steam unavailable (429 / offline) and the verified key cache ------------------------------------------
+
+    private HttpServer server;
+    private final AtomicInteger profileHits = new AtomicInteger();
+    private volatile int profileStatus = 429;
+    private volatile String profileBody = "";
+    private String savedProfileBase;
+    private Duration savedDeadline;
+
+    @BeforeEach
+    void setUpSteamStub() throws Exception {
+        VerifiedAuthorKeys.pathOverride = tempDir.resolve("cfg").resolve(VerifiedAuthorKeys.JSON_FILE_NAME);
+        VerifiedAuthorKeys.resetForTests();
+        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/profiles/", ex -> {
+            profileHits.incrementAndGet();
+            byte[] body = profileBody.getBytes(StandardCharsets.UTF_8);
+            if (profileStatus == 429) ex.getResponseHeaders().add("Retry-After", "0");
+            ex.sendResponseHeaders(profileStatus, body.length == 0 ? -1 : body.length);
+            if (body.length > 0) ex.getResponseBody().write(body);
+            ex.close();
+        });
+        server.start();
+        savedProfileBase = SteamWorkshop.profileBaseUrl;
+        savedDeadline = SteamWorkshop.requestDeadline;
+        SteamWorkshop.profileBaseUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/profiles/";
+        SteamWorkshop.requestDeadline = Duration.ofSeconds(3);
+    }
+
+    @AfterEach
+    void tearDownSteamStub() {
+        server.stop(0);
+        SteamWorkshop.profileBaseUrl = savedProfileBase;
+        SteamWorkshop.requestDeadline = savedDeadline;
+        VerifiedAuthorKeys.pathOverride = null;
+        VerifiedAuthorKeys.resetForTests();
+    }
+
+    @Test
+    void steam429_withCachedKey_isValidWithoutFetching() throws Exception {
+        SignedFixture fixture = signedFixture(AUTHOR_ID);
+        VerifiedAuthorKeys.remember(AUTHOR_ID, fixture.publicKeyHex);
+
+        ZBSVerifier.CheckResult result = ZBSVerifier.check(
+            fixture.jarPath, fixture.jarHash, WORKSHOP_ID, true, true, workshopDetails(AUTHOR_ID), Map.of());
+
+        assertTrue(result.flags().hasAll(MF_VALID, MF_SIGNED));
+        assertInstanceOf(ZBSVerifier.ValidSignature.class, result.verification());
+        assertFalse(ModApprovals.zbsBlocked(result));
+        assertEquals(0, profileHits.get());
+    }
+
+    @Test
+    void steam429_withoutCache_isNotBlockedButNotValid() throws Exception {
+        SignedFixture fixture = signedFixture(AUTHOR_ID);
+
+        ZBSVerifier.CheckResult result = ZBSVerifier.check(
+            fixture.jarPath, fixture.jarHash, WORKSHOP_ID, true, true, workshopDetails(AUTHOR_ID), Map.of());
+
+        assertTrue(result.flags().has(MF_SIGNED));
+        assertFalse(result.flags().has(MF_VALID));
+        ZBSVerifier.VerificationError err = assertInstanceOf(ZBSVerifier.VerificationError.class, result.verification());
+        assertTrue(err.transientFailure);
+        assertTrue(err.detailedMessage.contains("HTTP 429"), err.detailedMessage);
+        assertTrue(result.unverifiedTransient());
+        assertNull(result.blockReason());
+        assertTrue(result.notice().startsWith(ZBSVerifier.UNVERIFIED_NOTICE));
+        assertFalse(ModApprovals.zbsBlocked(result));
+        assertTrue(ModApprovals.zbsBlockedStrict(result));
+        assertEquals(2, profileHits.get(), "one retry after Retry-After: 0");
+        assertTrue(VerifiedAuthorKeys.get(AUTHOR_ID).isEmpty());
+    }
+
+    @Test
+    void badSignature_withCachedKey_andSteam429_isInvalidAndBlocked() throws Exception {
+        SignedFixture fixture = signedFixture(AUTHOR_ID);
+        VerifiedAuthorKeys.remember(AUTHOR_ID, otherPublicKeyHex());
+
+        ZBSVerifier.CheckResult result = ZBSVerifier.check(
+            fixture.jarPath, fixture.jarHash, WORKSHOP_ID, true, true, workshopDetails(AUTHOR_ID), Map.of());
+
+        assertInstanceOf(ZBSVerifier.InvalidSignature.class, result.verification());
+        assertFalse(result.flags().has(MF_VALID));
+        assertFalse(result.unverifiedTransient());
+        assertTrue(ModApprovals.zbsBlocked(result));
+    }
+
+    @Test
+    void tamperedJar_withCachedKey_isInvalidAndBlocked() throws Exception {
+        SignedFixture fixture = signedFixture(AUTHOR_ID);
+        VerifiedAuthorKeys.remember(AUTHOR_ID, fixture.publicKeyHex);
+
+        ZBSVerifier.Verification v = ZBSVerifier.verify(
+            fixture.jarPath, fixture.zbsPath, "0".repeat(64), AUTHOR_ID, Map.of());
+
+        assertInstanceOf(ZBSVerifier.InvalidSignature.class, v);
+    }
+
+    @Test
+    void cacheIsWrittenOnlyAfterSuccessfulVerify() throws Exception {
+        SignedFixture fixture = signedFixture(AUTHOR_ID);
+        Path cacheFile = VerifiedAuthorKeys.pathOverride;
+
+        // Profile reachable but carries a key that does not match: invalid, nothing cached.
+        profileStatus = 200;
+        profileBody = "<div>JavaModZBS:" + otherPublicKeyHex() + "</div>";
+        ZBSVerifier.Verification bad = ZBSVerifier.verify(fixture.jarPath, fixture.zbsPath, fixture.jarHash, AUTHOR_ID, Map.of());
+        assertInstanceOf(ZBSVerifier.InvalidSignature.class, bad);
+        assertFalse(Files.exists(cacheFile));
+
+        // Correct key on the profile (new URL, so the HTTP response cache doesn't answer): valid and cached.
+        SteamWorkshop.profileBaseUrl = SteamWorkshop.profileBaseUrl + "v2/";
+        profileBody = "<div>JavaModZBS:" + fixture.publicKeyHex + "</div>";
+        ZBSVerifier.Verification good = ZBSVerifier.verify(fixture.jarPath, fixture.zbsPath, fixture.jarHash, AUTHOR_ID, Map.of());
+        assertInstanceOf(ZBSVerifier.ValidSignature.class, good);
+        assertTrue(Files.exists(cacheFile));
+        assertTrue(Files.readString(cacheFile).contains(fixture.publicKeyHex));
+        assertFalse(Files.readString(cacheFile).contains(otherPublicKeyHex()));
+
+        VerifiedAuthorKeys.resetForTests(); // re-read from disk
+        assertEquals(List.of(fixture.publicKeyHex), VerifiedAuthorKeys.get(AUTHOR_ID));
+    }
+
+    @Test
+    void knownAuthorKeyVerify_doesNotWriteCache() throws Exception {
+        SignedFixture fixture = signedFixture(AUTHOR_ID);
+        ZBSVerifier.verify(fixture.jarPath, fixture.zbsPath, fixture.jarHash, AUTHOR_ID,
+            knownAuthors(AUTHOR_ID, fixture.publicKeyHex));
+        assertFalse(Files.exists(VerifiedAuthorKeys.pathOverride));
+    }
+
+    @Test
+    void zbsBlocked_stillBlocksInvalidAndMissingNotAllowed() {
+        ZBSVerifier.CheckResult invalid = new ZBSVerifier.CheckResult(new ModFlags(MF_SIGNED), AUTHOR_ID, AUTHOR_ID,
+            "", "invalid ZBS", new ZBSVerifier.InvalidSignature(AUTHOR_ID, "bad"));
+        ZBSVerifier.CheckResult nonTransientError = new ZBSVerifier.CheckResult(new ModFlags(MF_SIGNED), AUTHOR_ID, AUTHOR_ID,
+            "", "invalid ZBS", new ZBSVerifier.VerificationError(AUTHOR_ID, "no key on profile"));
+        assertTrue(ModApprovals.zbsBlocked(invalid));
+        assertTrue(ModApprovals.zbsBlocked(nonTransientError));
+        assertTrue(ModApprovals.zbsBlocked(ZBSVerifier.CheckResult.missingNotAllowed(AUTHOR_ID)));
+        assertFalse(ModApprovals.zbsBlocked(ZBSVerifier.CheckResult.DISABLED));
+        assertFalse(ModApprovals.zbsBlocked(ZBSVerifier.CheckResult.unsignedAllowed(AUTHOR_ID)));
+    }
+
+    private static String otherPublicKeyHex() {
+        byte[] seed = new byte[32];
+        for (int i = 0; i < seed.length; i++) {
+            seed[i] = (byte) (100 + i);
+        }
+        return hex(new Ed25519PrivateKeyParameters(seed, 0).generatePublicKey().getEncoded());
     }
 
     private SignedFixture signedFixture(SteamID64 sid) throws Exception {

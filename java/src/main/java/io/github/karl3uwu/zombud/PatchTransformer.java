@@ -22,7 +22,12 @@ import io.github.karl3uwu.zombud.api.Patch;
 import io.github.karl3uwu.zombud.transformers.JarContext;
 import io.github.karl3uwu.zombud.transformers.Pipeline;
 import net.bytebuddy.asm.Advice;
+import net.bytebuddy.description.annotation.AnnotationDescription;
+import net.bytebuddy.description.method.MethodDescription;
+import net.bytebuddy.description.method.ParameterDescription;
 import net.bytebuddy.description.type.TypeDescription;
+import net.bytebuddy.dynamic.ClassFileLocator;
+import net.bytebuddy.pool.TypePool;
 import net.bytebuddy.dynamic.loading.ByteArrayClassLoader;
 
 /** Runtime preparation for patch classes. Mod patch jars are pre-transformed by {@link Pipeline}; agent-bundled patches are transformed here on first use. */
@@ -65,6 +70,11 @@ final class PatchTransformer {
      * Returns null if a non-optional handle cannot be resolved (caller should drop the patch).
      */
     public static Class<?> preparePatch(Class<?> patchClass, TypeDescription ignoredTd) {
+        return preparePatch(patchClass, ignoredTd, null);
+    }
+
+    /** As {@link #preparePatch(Class, TypeDescription)}; {@code locator} (may be null) finds the patch's class file. */
+    public static Class<?> preparePatch(Class<?> patchClass, TypeDescription ignoredTd, ClassFileLocator locator) {
         Patch patchAnn0 = patchClass.getAnnotation(Patch.class);
         String targetCls0 = (patchAnn0 != null) ? patchAnn0.className() : "";
         String prevClass = g_transformingClass.get();
@@ -77,7 +87,7 @@ final class PatchTransformer {
             Class<?> resolved = ensureTransformed(patchClass);
             if (resolved == null) return null;
 
-            return preparePatchInner(resolved, resolved.getAnnotation(Patch.class));
+            return preparePatchInner(resolved, resolved.getAnnotation(Patch.class), locator);
         } finally {
             if (prevClass != null) {
                 g_transformingClass.set(prevClass);
@@ -100,7 +110,7 @@ final class PatchTransformer {
             return null;
         }
 
-        byte[] bytes = Loader.getTransformedClassBytes(patchClass.getName());
+        byte[] bytes = JarLoader.getTransformedClassBytes(patchClass.getName());
         if (bytes != null) {
             return bytes;
         }
@@ -171,7 +181,7 @@ final class PatchTransformer {
         }
     }
 
-    private static Class<?> preparePatchInner(Class<?> patchClass, Patch patchAnn) {
+    private static Class<?> preparePatchInner(Class<?> patchClass, Patch patchAnn, ClassFileLocator locator) {
         String defaultTargetCls = (patchAnn != null) ? patchAnn.className() : "";
         Map<String, IMemberHandle> memberHandles = new HashMap<>();
         Map<String, IMemberHandle> paramHandleInfos = new HashMap<>();
@@ -201,7 +211,10 @@ final class PatchTransformer {
             }
         }
 
-        for (Method method : patchClass.getDeclaredMethods()) {
+        // Reflection (getDeclaredMethods) loads every parameter type, e.g. a typed @Patch.This of the class
+        // being defined right now ("duplicate class definition", upstream #96). Only reflect when the class file
+        // says some parameter really carries a handle annotation.
+        for (Method method : hasParamHandleAnnotations(patchClass, locator) ? patchClass.getDeclaredMethods() : new Method[0]) {
             java.lang.annotation.Annotation[][] paramAnns = method.getParameterAnnotations();
             for (int pi = 0; pi < paramAnns.length; pi++) {
                 for (java.lang.annotation.Annotation a : paramAnns[pi]) {
@@ -231,6 +244,30 @@ final class PatchTransformer {
         }
 
         return patchClass;
+    }
+
+    /** True when a method parameter of the patch class has {@code @Patch.MethodHandle} or {@code @Patch.VarHandle},
+     *  read from the class file so no parameter type is loaded. Assumes yes when the bytes can't be read. */
+    static boolean hasParamHandleAnnotations(Class<?> patchClass, ClassFileLocator locator) {
+        try {
+            ClassFileLocator own = ClassFileLocator.ForClassLoader.of(patchClass.getClassLoader());
+            TypePool pool = TypePool.Default.WithLazyResolution.of(locator != null ? new ClassFileLocator.Compound(locator, own) : own);
+            TypePool.Resolution res = pool.describe(patchClass.getName());
+            if (!res.isResolved()) return true;
+            for (MethodDescription.InDefinedShape m : res.resolve().getDeclaredMethods()) {
+                for (ParameterDescription.InDefinedShape p : m.getParameters()) {
+                    for (AnnotationDescription a : p.getDeclaredAnnotations()) {
+                        String n = a.getAnnotationType().getName();
+                        if (n.equals(Patch.MethodHandle.class.getName()) || n.equals(Patch.VarHandle.class.getName())) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        } catch (RuntimeException e) {
+            return true;
+        }
     }
 
     private static Map<String, String> buildNameMap(Class<?> patchClass) {

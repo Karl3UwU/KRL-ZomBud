@@ -16,6 +16,12 @@ public record ModFlags(int value) {
     public static final int MF_TRUST_AUTHOR = 1 << 6;
     /** A required patch failed its load-time check; the mod's Java side is off. */
     public static final int MF_PATCH_FAILED = 1 << 7;
+    /**
+     * Approval entry only: the jar's signature state blocks it outright (an invalid signature with
+     * {@code block_invalid_signatures=true}, or a missing .zbs with {@code allow_unsigned_mods=false}).
+     * Frontends show it as denied and offer no way to allow it.
+     */
+    public static final int MF_SIG_BLOCKED  = 1 << 8;
 
     private static final List<Integer> STICKY_FLAGS = List.of(MF_ACTIVE, MF_BANNED, MF_PRELOAD, MF_PATCH_FAILED);
 
@@ -64,6 +70,7 @@ public record ModFlags(int value) {
         map.put("preload", has(MF_PRELOAD));
         map.put("trustAuthor", has(MF_TRUST_AUTHOR));
         map.put("patchFailed", has(MF_PATCH_FAILED));
+        map.put("sigBlocked", has(MF_SIG_BLOCKED));
         return map;
     }
 }

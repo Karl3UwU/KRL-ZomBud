@@ -12,6 +12,7 @@ import java.awt.geom.RoundRectangle2D;
 import java.awt.image.BufferedImage;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -37,7 +38,7 @@ final class ModImages {
     /** Bigger files are left alone (a broken or absurd poster shouldn't stall the launcher). */
     static final long MAX_BYTES = 16L * 1024 * 1024;
 
-    private static final ExecutorService POOL = Executors.newFixedThreadPool(2, r -> {
+    static final ExecutorService POOL = Executors.newFixedThreadPool(2, r -> {
         Thread t = new Thread(r, "krl-images");
         t.setDaemon(true);
         t.setPriority(Thread.MIN_PRIORITY);
@@ -45,7 +46,8 @@ final class ModImages {
     });
     private static final Map<String, BufferedImage> CACHE = new ConcurrentHashMap<>();
     private static final Set<String> FAILED = ConcurrentHashMap.newKeySet();
-    private static final Set<String> PENDING = ConcurrentHashMap.newKeySet();
+    /** Images being loaded, with every repaint asked for while they load (all run once it's done). */
+    private static final Map<String, List<Runnable>> PENDING = new ConcurrentHashMap<>();
 
     /** How an image fills its box. */
     enum Fit { CONTAIN, COVER }
@@ -121,21 +123,31 @@ final class ModImages {
         };
     }
 
-    private static void request(String key, Path file, int w, int h, Fit fit, Runnable repaint) {
-        if (PENDING.add(key)) {
-            POOL.execute(() -> {
-                try {
-                    BufferedImage loaded = load(file, w * 2, h * 2, fit);
-                    if (loaded != null) CACHE.put(key, loaded);
-                    else FAILED.add(key);
-                } catch (Throwable t) {
-                    FAILED.add(key);
-                } finally {
-                    PENDING.remove(key);
-                    if (repaint != null) SwingUtilities.invokeLater(repaint);
+    static void request(String key, Path file, int w, int h, Fit fit, Runnable repaint) {
+        boolean[] first = {false};
+        PENDING.compute(key, (k, waiters) -> {
+            if (waiters == null) {
+                waiters = new ArrayList<>();
+                first[0] = true;
+            }
+            if (repaint != null) waiters.add(repaint);
+            return waiters;
+        });
+        if (!first[0]) return;
+        POOL.execute(() -> {
+            try {
+                BufferedImage loaded = load(file, w * 2, h * 2, fit);
+                if (loaded != null) CACHE.put(key, loaded);
+                else FAILED.add(key);
+            } catch (Throwable t) {
+                FAILED.add(key);
+            } finally {
+                List<Runnable> waiters = PENDING.remove(key);
+                if (waiters != null) {
+                    for (Runnable r : waiters) SwingUtilities.invokeLater(r);
                 }
-            });
-        }
+            }
+        });
     }
 
     /** Decodes and scales to exactly w x h (COVER crops, CONTAIN letterboxes on transparent). Null if unreadable. */

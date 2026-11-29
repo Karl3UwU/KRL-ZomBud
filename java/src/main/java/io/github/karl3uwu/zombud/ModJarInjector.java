@@ -44,6 +44,15 @@ final class ModJarInjector {
 
     /** Define patch jars in the KRL ZomBud loader to keep patch/helper static state single. */
     static ClassLoader injectMerged(TransformedJar jar) {
+        return injectMerged(jar, null);
+    }
+
+    /**
+     * {@link #injectMerged(TransformedJar)} that records each class it defines as coming from {@code owner} (the
+     * jar's key in {@link LoaderContext#modLoaders}), so {@link DevAccessGate} can tell which mod a class belongs to.
+     * Classes share one loader here, so the loader alone can't say that.
+     */
+    static ClassLoader injectMerged(TransformedJar jar, java.nio.file.Path owner) {
         ClassLoader parent = parentLoader();
         if (!ClassInjector.UsingUnsafe.isAvailable()) {
             Logger.error("ClassInjector.UsingUnsafe not available; cannot define transformed jar in " + parent);
@@ -63,6 +72,12 @@ final class ModJarInjector {
         if (!toInject.isEmpty()) {
             Map<String, Class<?>> injected = new ClassInjector.UsingUnsafe(parent).injectRaw(inDefinitionOrder(toInject));
             Logger.debug("Defined " + injected.size() + " transformed classes in " + parent);
+            if (owner != null) {
+                Map<Class<?>, java.nio.file.Path> defined = LoaderContext.current().definedClasses;
+                for (Class<?> c : injected.values()) {
+                    defined.putIfAbsent(c, owner);
+                }
+            }
         }
 
         return parent;
@@ -103,7 +118,8 @@ final class ModJarInjector {
         ordered.put(name, bytes);
     }
 
-    private static ClassLoader parentLoader() {
+    /** The loader that merged mod jars (and the agent's own classes) share. */
+    static ClassLoader parentLoader() {
         ClassLoader parent = ZomBud.class.getClassLoader();
         if (parent == null) {
             parent = Thread.currentThread().getContextClassLoader();
@@ -150,7 +166,7 @@ final class ModJarInjector {
             return;
         }
 
-        Map<String, Class<?>> injected = new ClassInjector.UsingUnsafe(targetLoader).injectRaw(toInject);
+        Map<String, Class<?>> injected = new ClassInjector.UsingUnsafe(targetLoader).injectRaw(inDefinitionOrder(toInject));
         Logger.debug("Exposed " + injected.size() + " patch classes to " + targetLoader);
     }
 

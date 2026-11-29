@@ -93,7 +93,24 @@ class ConfigDirMigrationTest {
     void defaultConfigDirIsKrlZombud_unlessConfigured() {
         assertEquals(".krl_zombud", Agent.configDir().getFileName().toString());
 
+        LoaderContext.reset();
         LoaderContext.current().arguments.put("config_dir", home.toString());
+        assertEquals(home, Agent.configDir());
+    }
+
+    @Test
+    void configDirIsFixedOnFirstUse_laterArgumentChangesDontMoveIt() {
+        LoaderContext lc = LoaderContext.start(null);
+        lc.arguments.put("config_dir", home.toString());
+        assertEquals(home, Agent.configDir());
+
+        // what a mod could try after premain: point the loader at another approvals file
+        lc.arguments.put("config_dir", home.resolve("elsewhere").toString());
+        assertEquals(home, Agent.configDir(), "the config dir is fixed for the run");
+        assertEquals(home, Config.jsonPath().getParent());
+        assertEquals(home, ModApprovalsStore.jsonPath().getParent(), "approvals stay where they were");
+
+        lc.arguments.remove("config_dir");
         assertEquals(home, Agent.configDir());
     }
 }

@@ -17,11 +17,11 @@ class ConfigCompatTest {
             + "  \"fix_macos_retina\": true,\n"
             + "  \"stealth_mode\": true\n"
             + "}";
-        Config config = ZBGson.PRETTY.fromJson(json, Config.class);
+        Config config = KrlGson.PRETTY.fromJson(json, Config.class);
         assertNotNull(config);
         assertFalse(config.auto_fix_mod_order());
         assertTrue(config.fix_approval_dialog_cursor());
         assertTrue(config.fix_macos_retina());
-        assertFalse(ZBGson.PRETTY.toJson(config).contains("stealth_mode"), "the old field is dropped on save");
+        assertFalse(KrlGson.PRETTY.toJson(config).contains("stealth_mode"), "the old field is dropped on save");
     }
 }

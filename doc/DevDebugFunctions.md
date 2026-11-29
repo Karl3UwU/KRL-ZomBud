@@ -2,17 +2,21 @@
 
 Global Lua helpers exposed by KRL ZomBud for inspecting and manipulating Java/Lua objects. Use from the in-game Lua console or from mod scripts.
 
-> **Note:** KRL ZomBud must be loaded with **experimental mode** enabled.
+> **Note:** these come with the separate **KRL DevTools** mod (mod id `KRLDevTools`, built with
+> `gradlew :devtools:devtoolsMod` into `java/devtools/build/mod/KRLDevTools`). Enable it like any other mod. The Lua
+> globals below work without more setup; Watches, the HTTP Lua API, `lua_init_script` and `window_title` also need
+> developer access:
 >
 > macOS / Linux:
 > ```
-> -javaagent:KRLZomBud.jar=experimental --
+> -javaagent:KRLZomBud.jar=devtools=true --
 > ```
 > Windows:
 > ```
-> -agentlib:zbNative=experimental --
+> -agentlib:zbNative=devtools=true --
 > ```
-> See [CommandLine.md](CommandLine.md) for full parameter reference.
+> (or `"devtools": true` in `~/.krl_zombud/config.json`, or the launcher's Settings page). The old `experimental`
+> option does nothing any more. See [CommandLine.md](CommandLine.md) for full parameter reference.
 
 For other Lua APIs (Events, Watches, Status), see [LuaAPI.md](LuaAPI.md).
 

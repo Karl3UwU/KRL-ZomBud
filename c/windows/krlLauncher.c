@@ -6,17 +6,23 @@
  * It starts the Java launcher on the game's own runtime and waits for it:
  *     <game dir>\jre64\bin\javaw.exe -jar <stub dir>\KRLLauncher.jar --status-file <tmp> -- <original command>
  * The original command is appended exactly as Steam passed it (raw command-line text, no re-quoting).
- * The launcher writes "started" or "cancelled" to the status file; the stub returns the launcher's exit code
- * (the game's).
+ * The launcher writes to the status file: "ui" once its window is visible, "starting" just before it starts the
+ * game, "started" once the game runs, "cancelled" when the player closed the window. The stub returns the launcher's
+ * exit code (the game's).
  *
- * Fail open: when the game folder, jre64 or KRLLauncher.jar is missing, the JVM can't start, or the launcher
- * ended without writing a status, the stub runs the original command unchanged and waits on it.
+ * Fail open: when the game folder, jre64 or KRLLauncher.jar is missing, the JVM can't start, the launcher wrote no
+ * status within KRL_UI_TIMEOUT_MS (JVM stall, UI deadlock: the stub then ends it), or the launcher ended without
+ * "starting", "started" or "cancelled", the stub runs the original command unchanged and waits on it.
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
 
 #define KRL_TITLE L"KRL ZomBud launcher"
+
+/* How long the launcher has to write its first status (normally "ui", once its window is up) before the stub ends it
+ * and plays vanilla. After the first status the stub waits as long as the launcher runs. */
+#define KRL_UI_TIMEOUT_MS 30000
 
 /* ---- memory and string helpers (no CRT) ----------------------------------------------------------------------- */
 
@@ -132,47 +138,127 @@ static WCHAR *krl_build_launcher_cmdline(const WCHAR *javaw, const WCHAR *jar, c
     return NULL;
 }
 
-/* "started" / "cancelled" (the launcher took care of it) => 1; empty, missing or anything else => 0. */
-static int krl_status_handled(const WCHAR *statusFile) {
+/* What the status file says. */
+#define KRL_STATUS_NONE 0    /* missing or empty: the launcher hasn't said anything (yet) */
+#define KRL_STATUS_ALIVE 1   /* anything else, e.g. "ui": the launcher is up, but nothing is handled */
+#define KRL_STATUS_HANDLED 2 /* "starting" / "started" / "cancelled": the launcher took care of the launch */
+
+static int krl_status_read(const WCHAR *statusFile) {
     char buf[16] = {0};
     DWORD got = 0;
     HANDLE h = CreateFileW(statusFile, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    ReadFile(h, buf, sizeof(buf) - 1, &got, NULL);
+    if (h == INVALID_HANDLE_VALUE) return KRL_STATUS_NONE;
+    if (!ReadFile(h, buf, sizeof(buf) - 1, &got, NULL)) got = 0;
     CloseHandle(h);
-    return lstrcmpA(buf, "started") == 0 || lstrcmpA(buf, "cancelled") == 0;
+    if (got == 0) return KRL_STATUS_NONE;
+    buf[got] = 0;
+    if (lstrcmpA(buf, "started") == 0 || lstrcmpA(buf, "cancelled") == 0 || lstrcmpA(buf, "starting") == 0) {
+        return KRL_STATUS_HANDLED;
+    }
+    return KRL_STATUS_ALIVE;
+}
+
+/* "starting" / "started" / "cancelled" (the launcher took care of it) => 1; empty, missing or anything else => 0.
+ * "starting" counts: the launcher may have started the game even if writing "started" failed, and the stub must
+ * never start it a second time. */
+static int krl_status_handled(const WCHAR *statusFile) {
+    return krl_status_read(statusFile) == KRL_STATUS_HANDLED;
 }
 
 /* ---- processes ------------------------------------------------------------------------------------------------ */
 
-/* Runs cmdline (modifiable copy made here), waits, stores the exit code. Returns 0 when it couldn't start. */
-static int krl_run_wait(const WCHAR *app, const WCHAR *cmdline, DWORD *exitCode) {
+/* Starts cmdline (modifiable copy made here). Returns 0 when it couldn't start; then *startError (may be NULL)
+ * holds the Windows error, read before anything else can change it. */
+static int krl_spawn(const WCHAR *app, const WCHAR *cmdline, DWORD flags, PROCESS_INFORMATION *pi, DWORD *startError) {
     STARTUPINFOW si;
-    PROCESS_INFORMATION pi;
     WCHAR *copy = krl_alloc((SIZE_T)lstrlenW(cmdline) + 1);
     BOOL ok;
-    if (!copy) return 0;
+    DWORD err;
+    if (!copy) {
+        if (startError) *startError = ERROR_NOT_ENOUGH_MEMORY;
+        return 0;
+    }
     lstrcpyW(copy, cmdline);
     memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);
-    memset(&pi, 0, sizeof(pi));
-    ok = CreateProcessW(app, copy, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+    memset(pi, 0, sizeof(*pi));
+    ok = CreateProcessW(app, copy, NULL, NULL, FALSE, flags, NULL, NULL, &si, pi);
+    err = ok ? 0 : GetLastError();
     krl_free(copy);
-    if (!ok) return 0;
-    CloseHandle(pi.hThread);
+    if (!ok) {
+        if (startError) *startError = err;
+        return 0;
+    }
+    CloseHandle(pi->hThread);
+    return 1;
+}
+
+/* Runs cmdline, waits, stores the exit code. Returns 0 when it couldn't start (see krl_spawn). */
+static int krl_run_wait(const WCHAR *app, const WCHAR *cmdline, DWORD *exitCode, DWORD *startError) {
+    PROCESS_INFORMATION pi;
+    if (!krl_spawn(app, cmdline, 0, &pi, startError)) return 0;
     WaitForSingleObject(pi.hProcess, INFINITE);
     if (!GetExitCodeProcess(pi.hProcess, exitCode)) *exitCode = 1;
     CloseHandle(pi.hProcess);
     return 1;
 }
 
-/* The original command, unchanged. */
-static DWORD krl_run_vanilla(const WCHAR *rest) {
-    DWORD code = 1;
-    if (!krl_run_wait(NULL, rest, &code)) {
+/*
+ * Runs the launcher and waits for it. Returns 1 and its exit code when it handled the launch; 0 means: run vanilla.
+ * The launcher must write some status within timeoutMs; if it doesn't (hung before its window showed), it is ended.
+ * Once any status is there the stub waits as long as the launcher runs. After ending it the status is read once more:
+ * a launcher that wrote "starting" at the last moment may have started the game, which must not start twice.
+ */
+static int krl_wait_launcher(const WCHAR *app, const WCHAR *cmdline, const WCHAR *statusFile, DWORD timeoutMs,
+                             DWORD flags, DWORD *exitCode) {
+    PROCESS_INFORMATION pi;
+    ULONGLONG begin;
+    int handled;
+    if (!krl_spawn(app, cmdline, flags, &pi, NULL)) return 0;
+    begin = GetTickCount64();
+    for (;;) {
+        ULONGLONG elapsed;
+        DWORD slice;
+        if (krl_status_read(statusFile) != KRL_STATUS_NONE) {
+            WaitForSingleObject(pi.hProcess, INFINITE);
+            break;
+        }
+        elapsed = GetTickCount64() - begin;
+        if (elapsed >= timeoutMs) {
+            TerminateProcess(pi.hProcess, 1);
+            WaitForSingleObject(pi.hProcess, 10000);
+            CloseHandle(pi.hProcess);
+            handled = krl_status_handled(statusFile);
+            if (handled) *exitCode = 0;
+            return handled;
+        }
+        slice = timeoutMs - elapsed < 200 ? (DWORD)(timeoutMs - elapsed) : 200;
+        if (WaitForSingleObject(pi.hProcess, slice) == WAIT_OBJECT_0) break; /* ended without a status */
+    }
+    if (!GetExitCodeProcess(pi.hProcess, exitCode)) *exitCode = 1;
+    CloseHandle(pi.hProcess);
+    return krl_status_handled(statusFile);
+}
+
+/*
+ * The original command, unchanged. gameExe (argv[1]) is also passed as the program to run when it names an existing
+ * file, so an unquoted path with spaces ("C:\Program Files (x86)\...") can't resolve to C:\Program.exe; otherwise
+ * Windows resolves the command line itself, as before.
+ */
+static DWORD krl_run_vanilla(const WCHAR *gameExe, const WCHAR *rest) {
+    DWORD code = 1, err = 0;
+    WCHAR *app = krl_alloc(MAX_PATH * 4);
+    int started;
+    if (app && gameExe) {
+        DWORD n = GetFullPathNameW(gameExe, MAX_PATH * 4, app, NULL);
+        if (n == 0 || n >= MAX_PATH * 4 || !krl_is_file(app)) app[0] = 0;
+    }
+    started = krl_run_wait(app && app[0] ? app : NULL, rest, &code, &err);
+    krl_free(app);
+    if (!started) {
         WCHAR msg[512];
-        wsprintfW(msg, L"Could not start the game (Windows error %lu).\n\n%.400ls", GetLastError(), rest);
+        wsprintfW(msg, L"Could not start the game (Windows error %lu).\n\n%.400ls", err, rest);
         MessageBoxW(NULL, msg, KRL_TITLE, MB_OK | MB_ICONERROR);
         return 1;
     }
@@ -190,7 +276,10 @@ static int krl_run_launcher(const WCHAR *gameExe, const WCHAR *rest, DWORD *exit
     if (!javaw || !jar || !status) goto done;
 
     /* <game dir>\jre64\bin\javaw.exe */
-    if (!GetFullPathNameW(gameExe, (DWORD)cap, javaw, NULL) || !krl_dirname(javaw)) goto done;
+    {
+        DWORD n = GetFullPathNameW(gameExe, (DWORD)cap, javaw, NULL);
+        if (n == 0 || n >= cap || !krl_dirname(javaw)) goto done;
+    }
     if (!krl_append(javaw, cap, L"\\jre64\\bin\\javaw.exe") || !krl_is_file(javaw)) goto done;
 
     /* <stub dir>\KRLLauncher.jar */
@@ -200,12 +289,13 @@ static int krl_run_launcher(const WCHAR *gameExe, const WCHAR *rest, DWORD *exit
     }
     if (!krl_dirname(jar) || !krl_append(jar, cap, L"\\KRLLauncher.jar") || !krl_is_file(jar)) goto done;
 
-    if (!GetTempPathW(MAX_PATH + 1, tmpDir) || !GetTempFileNameW(tmpDir, L"krl", 0, status)) goto done;
+    {
+        DWORD n = GetTempPathW(MAX_PATH + 1, tmpDir);
+        if (n == 0 || n >= MAX_PATH + 1 || !GetTempFileNameW(tmpDir, L"krl", 0, status)) goto done;
+    }
 
     cmd = krl_build_launcher_cmdline(javaw, jar, status, rest);
-    if (cmd && krl_run_wait(javaw, cmd, exitCode)) {
-        handled = krl_status_handled(status);
-    }
+    if (cmd) handled = krl_wait_launcher(javaw, cmd, status, KRL_UI_TIMEOUT_MS, 0, exitCode);
     DeleteFileW(status);
 
 done:
@@ -233,7 +323,7 @@ static DWORD krl_main(void) {
         return 2;
     }
     if (!krl_run_launcher(argv[1], rest, &code)) {
-        code = krl_run_vanilla(rest);
+        code = krl_run_vanilla(argv[1], rest);
     }
     LocalFree(argv);
     return code;

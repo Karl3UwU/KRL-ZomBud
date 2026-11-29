@@ -18,6 +18,7 @@ import javax.swing.JCheckBox;
 import javax.swing.JComponent;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JRadioButton;
 import javax.swing.JScrollPane;
@@ -64,6 +65,10 @@ public final class SwingApprovalMain {
 
     private static final Color ZBS_ROW_OK = new Color(220, 255, 220);
     private static final Color ZBS_ROW_BAD = new Color(255, 210, 210);
+    /** Invalid signature that can still be loaded: a stronger red than other bad rows. */
+    private static final Color ZBS_ROW_INVALID = new Color(255, 170, 170);
+    private static final Color DANGER_TEXT = new Color(176, 0, 0);
+    private static final Color DANGER_BG = new Color(160, 0, 0);
     private static final Color STEAM_BAN_NO = new Color(0, 128, 0);
     private static final String DATE_FORMAT = "yyyy-MM-dd";
     private static final Insets HEADER_INSETS = new Insets(3, 8, 3, 8);
@@ -149,7 +154,15 @@ public final class SwingApprovalMain {
         root.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
 
         JLabel intro = new JLabel("<html>For each mod choose <b>Yes</b> (load JAR) or <b>No</b> (block).</html>");
-        root.add(intro, BorderLayout.NORTH);
+        boolean anyInvalidOverridable = entries.stream().anyMatch(JarBatchApprovalProtocol.Entry::invalidSignatureOverridable);
+        if (anyInvalidOverridable) {
+            JPanel north = new JPanel(new BorderLayout(0, 6));
+            north.add(intro, BorderLayout.NORTH);
+            north.add(invalidSignatureBanner(), BorderLayout.CENTER);
+            root.add(north, BorderLayout.NORTH);
+        } else {
+            root.add(intro, BorderLayout.NORTH);
+        }
 
         JPanel grid = new JPanel(new GridBagLayout());
         GridBagConstraints c = new GridBagConstraints();
@@ -219,8 +232,10 @@ public final class SwingApprovalMain {
             boolean zbsYes = e.zbs.valid();
             boolean zbsNo = e.zbs.invalid();
             boolean zbsUnsigned = e.zbs.unsigned();
+            boolean invalidOverridable = e.invalidSignatureOverridable();
             boolean steamBanYes = e.steamBan != null;
-            Color rowBg = steamBanYes ? ZBS_ROW_BAD : (zbsYes ? ZBS_ROW_OK : (zbsNo ? ZBS_ROW_BAD : null));
+            Color rowBg = (steamBanYes || e.hardBlocked()) ? ZBS_ROW_BAD
+                : (zbsYes ? ZBS_ROW_OK : (zbsNo ? ZBS_ROW_INVALID : null));
 
             c.gridy = i + 1;
             c.gridx = COL_MOD;
@@ -282,15 +297,29 @@ public final class SwingApprovalMain {
                     : "Invalid signature — JAR may have been tampered with.";
                 int nl = fullNotice.indexOf('\n');
                 String shortNotice = nl >= 0 ? fullNotice.substring(0, nl).trim() : fullNotice;
+                JLabel heading = new JLabel("<html><b><font color=\"#b00000\">"
+                    + escapeHtml(InvalidSignatureText.HEADING) + "</font></b></html>");
+                heading.setAlignmentX(Component.LEFT_ALIGNMENT);
+                applyRowBackground(heading, rowBg);
+                authorCell.add(heading);
                 JLabel warn = new JLabel("<html><font color=\"#b00000\">" + escapeHtml(
                     shortNotice
                 ) + "</font></html>");
-                if (nl >= 0 && nl < fullNotice.length() - 1) {
-                    warn.setToolTipText("<html>" + escapeHtml(fullNotice).replace("\n", "<br/>") + "</html>");
-                }
+                String tipText = (invalidOverridable ? InvalidSignatureText.WARNING + "\n\n" : "") + fullNotice;
+                warn.setToolTipText("<html>" + escapeHtml(tipText).replace("\n", "<br/>") + "</html>");
+                heading.setToolTipText(warn.getToolTipText());
                 warn.setAlignmentX(Component.LEFT_ALIGNMENT);
                 applyRowBackground(warn, rowBg);
                 authorCell.add(warn);
+            } else if (e.zbs.unverified()) {
+                String fullNotice = e.zbs.notice();
+                int nl = fullNotice.indexOf('\n');
+                String shortNotice = nl >= 0 ? fullNotice.substring(0, nl).trim() : fullNotice;
+                JLabel note = new JLabel("<html><font color=\"#a05a00\">" + escapeHtml(shortNotice) + "</font></html>");
+                note.setToolTipText("<html>" + escapeHtml(fullNotice).replace("\n", "<br/>") + "</html>");
+                note.setAlignmentX(Component.LEFT_ALIGNMENT);
+                applyRowBackground(note, rowBg);
+                authorCell.add(note);
             } else if (zbsUnsigned) {
                 JLabel u = new JLabel("<html><i>(unsigned)</i></html>");
                 u.setAlignmentX(Component.LEFT_ALIGNMENT);
@@ -327,9 +356,14 @@ public final class SwingApprovalMain {
             grid.add(banStatusLab, c);
 
             boolean defaultYes = Boolean.TRUE.equals(e.decision);
-            JRadioButton yesB = new JRadioButton("Yes", defaultYes);
-            JRadioButton noB = new JRadioButton("No", !defaultYes);
-            forceDisableAllow[i] = zbsNo || steamBanYes;
+            JRadioButton yesB = new JRadioButton(invalidOverridable ? InvalidSignatureText.LOAD_ANYWAY : "Yes", defaultYes);
+            JRadioButton noB = new JRadioButton(invalidOverridable ? "Deny" : "No", !defaultYes);
+            if (invalidOverridable) {
+                yesB.setForeground(DANGER_TEXT);
+                yesB.setToolTipText("<html>" + escapeHtml(InvalidSignatureText.WARNING) + "</html>");
+                noB.setToolTipText("Recommended: do not load this jar.");
+            }
+            forceDisableAllow[i] = e.hardBlocked();
             if (forceDisableAllow[i]) {
                 yesB.setEnabled(false);
                 noB.setEnabled(false);
@@ -358,6 +392,11 @@ public final class SwingApprovalMain {
             if (!canTrustThisAuthor && showTrustColumn && zbsYes && !zbsSteamId.isEmpty()
                     && authorsWithBannedMods.contains(zbsSteamId)) {
                 trustCb.setToolTipText("Cannot trust author: they have a banned mod in this batch.");
+            }
+            if (zbsNo) {
+                trustCb.setSelected(false);
+                trustCb.setEnabled(false);
+                trustCb.setToolTipText(InvalidSignatureText.NO_TRUST);
             }
             applyRowBackground(trustCb, rowBg);
             trustChecks[i] = trustCb;
@@ -481,12 +520,28 @@ public final class SwingApprovalMain {
 
         cancel.addActionListener(ev -> System.exit(2));
         ok.addActionListener(ev -> {
+            int invalidChosen = 0;
+            for (int k = 0; k < entries.size(); k++) {
+                if (entries.get(k).invalidSignatureOverridable() && allowYes[k].isSelected()) {
+                    invalidChosen++;
+                }
+            }
+            if (invalidChosen > 0) {
+                int answer = JOptionPane.showOptionDialog(frame,
+                    InvalidSignatureText.confirmLoad(invalidChosen),
+                    "KRL ZomBud — " + InvalidSignatureText.HEADING,
+                    JOptionPane.YES_NO_OPTION, JOptionPane.ERROR_MESSAGE, null,
+                    new Object[] { InvalidSignatureText.LOAD_ANYWAY, "Go back" }, "Go back");
+                if (answer != 0) {
+                    return; // back to the dialog, nothing decided
+                }
+            }
             try {
                 List<JarBatchApprovalProtocol.Entry> out = new ArrayList<>(entries.size());
                 for (int k = 0; k < entries.size(); k++) {
                     JarBatchApprovalProtocol.Entry e = entries.get(k);
                     boolean allow;
-                    if (e.zbs.invalid() || e.steamBan != null) {
+                    if (e.hardBlocked()) {
                         // Always deny rows that cannot be loaded safely.
                         allow = false;
                     } else {
@@ -498,7 +553,8 @@ public final class SwingApprovalMain {
                     } else {
                         e.flags = e.flags.without(MF_PERSIST);
                     }
-                    if (savePersist.isSelected() && trustChecks[k].isSelected() && trustChecks[k].isEnabled()) {
+                    if (savePersist.isSelected() && trustChecks[k].isSelected() && trustChecks[k].isEnabled()
+                            && !e.zbs.invalid()) {
                         e.flags = e.flags.with(MF_TRUST_AUTHOR);
                     } else {
                         e.flags = e.flags.without(MF_TRUST_AUTHOR);
@@ -517,6 +573,19 @@ public final class SwingApprovalMain {
         frame.pack();
         frame.setLocationRelativeTo(null);
         frame.setVisible(true);
+    }
+
+    /** Red banner above the table when at least one jar has an invalid signature that may still be loaded. */
+    static JComponent invalidSignatureBanner() {
+        JLabel banner = new JLabel("<html><b>" + escapeHtml(InvalidSignatureText.WARNING) + "</b><br/>"
+            + "Rows marked " + escapeHtml(InvalidSignatureText.HEADING) + " are denied unless you pick <b>"
+            + escapeHtml(InvalidSignatureText.LOAD_ANYWAY) + "</b>.</html>");
+        banner.setOpaque(true);
+        banner.setBackground(DANGER_BG);
+        banner.setForeground(Color.WHITE);
+        banner.setBorder(BorderFactory.createEmptyBorder(8, 10, 8, 10));
+        banner.setName("invalid-signature-banner");
+        return banner;
     }
 
     private static void applyRowBackground(JComponent component, Color rowBg) {

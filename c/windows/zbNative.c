@@ -27,8 +27,9 @@ static void clear_agent_callbacks(void) {
     pAgent_OnUnload = NULL;
 }
 
+/* Through the guard's writer: stderr via WriteFile (a pipe or file works, not only a console), else the debugger. */
 void write_msg(const char* msg) {
-    WriteConsoleA(GetStdHandle(STD_OUTPUT_HANDLE), msg, lstrlenA(msg), NULL, NULL);
+    guard_write(msg);
 }
 
 void init_instrument_dll() {

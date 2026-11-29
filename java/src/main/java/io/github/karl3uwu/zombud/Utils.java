@@ -11,7 +11,6 @@ import java.security.MessageDigest;
 import java.util.Collection;
 import java.util.Locale;
 import java.util.Map;
-import java.util.function.Supplier;
 
 public final class Utils {
     private Utils() {}
@@ -32,15 +31,6 @@ public final class Utils {
             internalName = internalName.substring(1, internalName.length() - 1);
         }
         return internalName.replace('/', '.'); // => "net.bytebuddy.asm.Advice$NoExceptionHandler"
-    }
-
-
-    static <T> T firstNonNull(Supplier<T>... suppliers) {
-        for (Supplier<T> s : suppliers) {
-            T v = s.get();
-            if (v != null) return v;
-        }
-        return null;
     }
 
     private static String _cacheDir = null;

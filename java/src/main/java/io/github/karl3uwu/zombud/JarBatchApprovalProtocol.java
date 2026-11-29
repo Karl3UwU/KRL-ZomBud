@@ -25,7 +25,7 @@ public final class JarBatchApprovalProtocol {
 
     static final String HDR_REQ  = "ZB_BATCH_V8";
     static final String HDR_RESP = "ZB_BATCH_V8_OUT";
-    private static final Gson JSON = ZBGson.PRETTY;
+    private static final Gson JSON = KrlGson.PRETTY;
 
     public static final class Entry {
         public final String modId;
@@ -72,25 +72,65 @@ public final class JarBatchApprovalProtocol {
             }
         }
 
+        /**
+         * True when the jar must be shown as denied with no way to allow it: a Steam ban, or a signature state
+         * that blocks outright ({@link ModFlags#MF_SIG_BLOCKED}).
+         */
+        public boolean hardBlocked() {
+            return steamBan != null || flags.has(ModFlags.MF_SIG_BLOCKED);
+        }
+
+        /**
+         * True for a jar whose .zbs signature is genuinely invalid but which the user may still choose to
+         * "load anyway as unsigned" ({@code block_invalid_signatures=false}). Frontends must warn strongly, default
+         * to deny and never offer "trust this author" for it.
+         */
+        public boolean invalidSignatureOverridable() {
+            return zbs.invalid() && !hardBlocked();
+        }
+
+        /**
+         * Signature state shown in the approval UI.
+         *
+         * @param valid            the signature verified
+         * @param authorSteamId    the signer (or null)
+         * @param notice           UI text (author name when valid, otherwise why it is not valid)
+         * @param signatureInvalid the .zbs is genuinely invalid (tampered jar, wrong key, wrong uploader,
+         *                         malformed); false for a signature that only could not be checked because of a
+         *                         network problem, and for unsigned jars
+         */
         public record ZBSignature(
             boolean valid,
             SteamID64 authorSteamId,
-            String notice
+            String notice,
+            boolean signatureInvalid
         ) {
             public ZBSignature {
                 notice = notice != null ? notice : "";
+                if (valid) signatureInvalid = false;
+            }
+
+            /** Not invalid: a valid, unsigned or not-yet-verifiable signature. */
+            public ZBSignature(boolean valid, SteamID64 authorSteamId, String notice) {
+                this(valid, authorSteamId, notice, false);
             }
 
             public static ZBSignature none() {
-                return new ZBSignature(false, null, "");
+                return new ZBSignature(false, null, "", false);
             }
 
+            /** The .zbs signature is genuinely invalid (see {@link #signatureInvalid}). */
             public boolean invalid() {
-                return !valid && !Utils.isBlank(notice);
+                return signatureInvalid;
+            }
+
+            /** Signed (or required to be) but not verified, and not proven invalid: e.g. Steam unreachable. */
+            public boolean unverified() {
+                return !valid && !signatureInvalid && !Utils.isBlank(notice);
             }
 
             public boolean unsigned() {
-                return !valid && authorSteamId == null && Utils.isBlank(notice);
+                return !valid && !signatureInvalid && authorSteamId == null && Utils.isBlank(notice);
             }
         }
     }

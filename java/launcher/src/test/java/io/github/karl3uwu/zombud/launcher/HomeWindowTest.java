@@ -38,8 +38,8 @@ class HomeWindowTest {
         JComponent[] root = new JComponent[1];
         SwingUtilities.invokeAndWait(() -> root[0] = home.preview("", true));
 
-        List<HomeWindow.Pack> packs = home.previewPacks();
-        assertTrue(packs.stream().anyMatch(p -> p.name().equals("My Pack") && p.source().equals(HomeWindow.FROM_GAME_PRESET)),
+        List<HomeModel.Pack> packs = home.previewPacks();
+        assertTrue(packs.stream().anyMatch(p -> p.name().equals("My Pack") && p.source().equals(HomeModel.FROM_GAME_PRESET)),
             "the game's preset is a mod pack");
         assertTrue(texts(root[0]).contains("My Pack"), "and has a card");
 

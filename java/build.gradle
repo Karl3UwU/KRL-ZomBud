@@ -1,6 +1,5 @@
 plugins {
     id 'java'
-    id 'signing'
     id 'com.gradleup.shadow' version '9.6.1'
     id 'io.github.zed-0xff.zb-gradle-plugin' version '1.0.3'
 }
@@ -41,6 +40,8 @@ def GAME_CLASSPATH = []
 if (rawGameClasspath) {
     GAME_CLASSPATH = rawGameClasspath.split(',').collect { path -> file(path.trim()) }
 }
+// Shared with the devtools subproject (java/devtools), which compiles against the game too.
+ext.gameClasspath = GAME_CLASSPATH
 
 // Read version from VERSION file
 def version = file('VERSION').text.trim()
@@ -69,46 +70,37 @@ dependencies {
     testImplementation 'org.mockito:mockito-core:5.24.0'
     testImplementation 'org.mockito:mockito-junit-jupiter:5.24.0'
     testImplementation 'org.assertj:assertj-core:3.27.7'
-    // test-only: validates the session schema examples against schema/session-v1.schema.json
-    testImplementation 'com.networknt:json-schema-validator:1.5.9'
 }
 
 // Fixed name: zbNative.dll, 42/mod.info and the installer all expect "KRLZomBud.jar" (see doc/RENAME.md).
 // Keep it in sync with ModIdentity.MOD_ID. (Deriving it from the checkout folder name produced a differently
 // named jar whenever the repo was cloned into another folder.)
 def MOD_ID = 'KRLZomBud'
+// Same manifest for the plain jar and the shaded agent jar.
+def AGENT_MANIFEST = [
+    'Premain-Class': 'io.github.karl3uwu.zombud.Agent',
+    'Main-Class': 'io.github.karl3uwu.zombud.Cli',
+    'Can-Redefine-Classes': 'true',
+    'Can-Retransform-Classes': 'true',
+    'Implementation-Version': version
+]
 jar {
     archiveBaseName.set(MOD_ID)
     archiveClassifier.set("plain")
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     manifest {
-        attributes(
-            'Premain-Class': 'io.github.karl3uwu.zombud.Agent',
-            'Main-Class': 'io.github.karl3uwu.zombud.Cli',
-            'Can-Redefine-Classes': 'true',
-            'Can-Retransform-Classes': 'true',
-            'Implementation-Version': version
-        )
+        attributes(AGENT_MANIFEST)
     }
 }
 
-// The signed known-authors registry, bundled byte-for-byte (no filtering). KnownAuthors reads only this copy
-// and verifies its signature; nothing is downloaded at runtime. authors.json itself is never modified by the build.
-processResources {
-    from(file('../authors.json'))
-}
+// The signed known-authors registry (authors.json) is bundled byte-for-byte by krl-core (core/build.gradle), whose
+// classes and resources go into this jar; KnownAuthors reads that copy and verifies its signature.
 
 shadowJar {
     archiveBaseName.set(MOD_ID)
     archiveClassifier.set("")
     manifest {
-        attributes(
-            'Premain-Class': 'io.github.karl3uwu.zombud.Agent',
-            'Main-Class': 'io.github.karl3uwu.zombud.Cli',
-            'Can-Redefine-Classes': 'true',
-            'Can-Retransform-Classes': 'true',
-            'Implementation-Version': version
-        )
+        attributes(AGENT_MANIFEST)
     }
 
     mergeServiceFiles()
@@ -145,76 +137,6 @@ shadowJar {
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }
 
-// Configure signing
-// Supports:
-// 1. KeychainStore - Direct access to Apple Keychain (no export needed)
-// 2. PKCS12 (.p12) - Exported from Keychain
-// 3. JKS - Traditional Java keystore
-//
-// To use KeychainStore (recommended on macOS):
-//   - Set signing.storeType=KeychainStore
-//   - Set signing.keyAlias to your certificate's common name
-//   - Find certificate name: security find-identity -p codesigning -v
-//   - No storeFile or passwords needed
-def osName = System.getProperty("os.name").toLowerCase()
-def useKeychain = osName.contains("mac") && project.findProperty('signing.storeType') == 'KeychainStore'
-def hasStoreFile = project.hasProperty('signing.storeFile')
-
-if (useKeychain) {
-    // Use KeychainStore - create a custom signing task
-    def keyAlias = project.findProperty('signing.keyAlias')
-    
-    // Create a custom task that uses jarsigner with KeychainStore
-    task signJar(type: Exec) {
-        dependsOn shadowJar
-        onlyIf { keyAlias != null }
-        
-        def jarFile = shadowJar.archiveFile.get().asFile
-        
-        // Use jarsigner from PATH or find it from JAVA_HOME
-        def jarsignerPath = System.getenv('JAVA_HOME') ? 
-            new File(System.getenv('JAVA_HOME'), "bin/jarsigner").absolutePath : 
-            "jarsigner"
-        
-        commandLine jarsignerPath,
-            '-keystore', 'NONE',
-            '-storetype', 'KeychainStore',
-            '-storepass', '',
-            '-keypass', '',
-            jarFile.absolutePath,
-            keyAlias
-    }
-    
-    // Make the build depend on signing
-    build.dependsOn signJar
-} else if (hasStoreFile) {
-    // Use file-based keystore (JKS or PKCS12)
-    signing {
-        required = true
-        
-        def storeFilePath = project.findProperty('signing.storeFile')
-        def storeFileObj = file(storeFilePath)
-        def storeType = project.findProperty('signing.storeType')
-        
-        // Auto-detect keystore type if not specified
-        if (storeType == null) {
-            def fileName = storeFileObj.name.toLowerCase()
-            if (fileName.endsWith('.p12') || fileName.endsWith('.pfx')) {
-                storeType = 'PKCS12'
-            } else if (fileName.endsWith('.jks')) {
-                storeType = 'JKS'
-            }
-        }
-        
-        storeFile = storeFileObj
-        storePassword = project.findProperty('signing.storePassword')
-        keyAlias = project.findProperty('signing.keyAlias')
-        keyPassword = project.findProperty('signing.keyPassword')
-        
-        sign shadowJar
-    }
-}
-
 java {
   toolchain {
     // makes java version a part of cache key for all compile tasks
@@ -245,18 +167,9 @@ sourceSets {
         java {
             srcDirs = ['src/main/java/io/github/karl3uwu/zombud/patches']
             include '**/*.java'
-            exclude 'experimental/**'
         }
         compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
         runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath
-    }
-    experimental {
-        java {
-            srcDirs = ['src/main/java/io/github/karl3uwu/zombud/patches/experimental']
-            include '**/*.java'
-        }
-        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath + patches.output
-        runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath + patches.output
     }
     test {
         java {
@@ -303,7 +216,8 @@ sourceSets {
         // testpatches needs access to testjar classes for CustomObject
         compileClasspath += testjar.output
     }
-    // Deliberately broken test mods (one jar per package), loaded by test_patched next to testpatches
+    // Deliberately broken test mods (one jar per package), loaded by test_patched next to testpatches.
+    // 'retransform' is not broken: it patches two classes testpatches' PreMain already loaded (upstream #119).
     testbroken {
         java {
             srcDirs = ['testbroken']
@@ -314,22 +228,29 @@ sourceSets {
     }
 }
 
-// Copy native DLL to build/libs
+// Copy native DLL to build/libs. Skipped with a warning when the DLL hasn't been built yet (fresh clone; build it
+// with `cd c/windows && make`), so `gradlew build` doesn't fail just because the native shim is missing.
 task copyNativeDll(type: Copy) {
     description = 'Copies zbNative.dll to build/libs directory'
     group = 'build'
-    
+
     def sourceFile = file('../c/windows/zbNative.dll')
-    
-    doFirst {
+    def libsDir = layout.buildDirectory.dir('libs')
+
+    onlyIf {
         if (!sourceFile.exists()) {
-            throw new RuntimeException("zbNative.dll not found at ${sourceFile.absolutePath}")
+            logger.warn("[KRL] WARNING: zbNative.dll not found at ${sourceFile.absolutePath}; not copied to build/libs. " +
+                "Build it with: cd c/windows && make")
+            return false
         }
-        println "[KRL] Copying zbNative.dll from ${sourceFile.absolutePath} to ${buildDir}/libs"
+        return true
     }
-    
+    doFirst {
+        println "[KRL] Copying zbNative.dll from ${sourceFile.absolutePath} to ${libsDir.get().asFile}"
+    }
+
     from sourceFile
-    into "$buildDir/libs"
+    into libsDir
     
     // Ensure task always runs
     outputs.upToDateWhen { false }
@@ -366,7 +287,7 @@ tasks.withType(JavaCompile).configureEach {
     options.incremental = false
 
     // doLast {
-        // delete "${buildDir}/tmp"
+        // delete layout.buildDirectory.dir("tmp")
     // }
 }
 
@@ -391,11 +312,6 @@ compilePatchesJava {
     options.annotationProcessorPath = files(sourceSets.main.output)
 }
 
-compileExperimentalJava {
-    dependsOn compileJava, compilePatchesJava
-    options.annotationProcessorPath = files(sourceSets.main.output)
-}
-
 // Helper to recursively check for .class files
 def hasClassFiles(File dir) {
     if (!dir.exists() || !dir.isDirectory()) {
@@ -416,6 +332,15 @@ def hasClassFiles(File dir) {
     return false
 }
 
+// Newest lastModified of the files under dir with the given suffix (0 if none)
+def newestModified(File dir, String suffix) {
+    long newest = 0
+    dir.eachFileRecurse(groovy.io.FileType.FILES) { f ->
+        if (f.name.endsWith(suffix) && f.lastModified() > newest) newest = f.lastModified()
+    }
+    return newest
+}
+
 // Require gameClasspath for main source compilation, unless classes are already compiled
 def compileJavaTask = tasks.named('compileJava', JavaCompile).get()
 compileJavaTask.onlyIf {
@@ -426,7 +351,16 @@ compileJavaTask.onlyIf {
     // Check if classes already exist - recursively search for .class files
     def outputDir = compileJavaTask.destinationDirectory.get().asFile
     if (hasClassFiles(outputDir)) {
-        return false // Skip compilation if classes exist
+        // Skip compilation if classes exist, but say so loudly when sources changed since: those edits are ignored.
+        def newestClass = newestModified(outputDir, '.class')
+        def newerSources = compileJavaTask.source.files.findAll { it.lastModified() > newestClass }
+        if (!newerSources.isEmpty()) {
+            logger.warn("[KRL] WARNING: compileJava skipped (no game classpath), but ${newerSources.size()} source file(s) " +
+                "are newer than the compiled classes in ${outputDir}, e.g. ${newerSources.first()}.\n" +
+                "[KRL] WARNING: those edits are NOT compiled; the build and tests use the old classes. " +
+                "Set -PpzDir=<game install dir> (or env PZ_DIR) to recompile.")
+        }
+        return false
     }
     
     // No classes found - will fail in doFirst
@@ -442,7 +376,7 @@ compileJavaTask.doFirst {
                 "Game classpath must be set: -PpzDir=<game install dir> (or env PZ_DIR), or " +
                 "-PgameClasspath=<path1>,<path2>,... and/or env PZ_CLASSPATH " +
                 "(comma-separated JARs or directories).\n" +
-                "Example: gradle build -PgameClasspath=../../../../../42.13/java/projectzomboid.jar\n" +
+                "Example: gradlew build -PpzDir=<game install dir>  or  -PgameClasspath=<game install dir>/projectzomboid.jar\n" +
                 "Note: Tests can run without game classpath if classes are already compiled."
             )
         }
@@ -467,27 +401,16 @@ task patchesJar(type: com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
     relocate 'com.google.gson', 'io.github.karl3uwu.zombud.shaded.gson'
 }
 
-task experimentalJar(type: com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar) {
-    archiveBaseName.set("experimental")
-    configurations = []
-    from sourceSets.experimental.output
-    dependsOn compileExperimentalJava
-    relocate 'com.google.gson', 'io.github.karl3uwu.zombud.shaded.gson'
-}
-
+// The former "experimental" dev tools are the separate KRL DevTools mod now: java/devtools (:devtools:devtoolsMod).
 shadowJar {
-    dependsOn patchesJar, experimentalJar
+    dependsOn patchesJar
     from(patchesJar.archiveFile) {
         rename { 'patches.jar' }
-    }
-    from(experimentalJar.archiveFile) {
-        rename { 'experimental.jar' }
     }
 }
 
 tasks.named("build") {
     dependsOn patchesJar
-    dependsOn experimentalJar
 }
 
 // Create JAR for testpatches source set (contains patch classes)
@@ -498,8 +421,12 @@ task testpatchesJar(type: Jar) {
 }
 
 // One jar per broken test mod: a mod is a jar, and a failed required patch turns off the whole jar.
-['missing', 'argtype', 'optional'].each { mod ->
-    tasks.register("testbroken${mod.capitalize()}Jar", Jar) {
+// test_patched loads all of them; the session fixtures use only the first three (SESSION_TEST_MODS).
+def BROKEN_TEST_MODS = ['missing', 'argtype', 'optional', 'retransform']
+def SESSION_TEST_MODS = BROKEN_TEST_MODS - ['retransform']
+def brokenJarTask = { String mod -> "testbroken${mod.capitalize()}Jar".toString() }
+BROKEN_TEST_MODS.each { mod ->
+    tasks.register(brokenJarTask(mod), Jar) {
         archiveBaseName.set("testbroken-${mod}")
         from(sourceSets.testbroken.output) {
             include "io/github/karl3uwu/zombud/testbroken/${mod}/**"
@@ -552,6 +479,17 @@ tasks.withType(Test) {
     })
 }
 
+// Starts a test JVM with the shaded agent jar. Gson and BouncyCastle must be on the bootstrap classpath so they are
+// visible when premain() runs. Call it from doFirst, so the configuration is fully resolved before we iterate.
+def addAgentJvmArgs = { Test t, String agentArgs ->
+    def gsonJar = configurations.runtimeClasspath.find { it.name.contains("gson") }
+    if (!gsonJar) throw new GradleException("gson jar not found in runtimeClasspath")
+    def bcJar = configurations.runtimeClasspath.find { it.name.contains("bcprov") }
+    if (!bcJar) throw new GradleException("bouncycastle jar not found in runtimeClasspath")
+    t.jvmArgs "-Xbootclasspath/a:${gsonJar}${File.pathSeparator}${bcJar}"
+    t.jvmArgs "-javaagent:${shadowJar.archiveFile.get().asFile.absolutePath}=${agentArgs}"
+}
+
 // Vanilla tests - run without javaagent
 // Run with: gradle test_vanilla
 task test_vanilla(type: Test) {
@@ -575,7 +513,7 @@ task test_patched(type: Test) {
     useJUnitPlatform()
     dependsOn testJar
     dependsOn testpatchesJar
-    dependsOn 'testbrokenMissingJar', 'testbrokenArgtypeJar', 'testbrokenOptionalJar'
+    dependsOn BROKEN_TEST_MODS.collect(brokenJarTask)
     dependsOn shadowJar  // Fat shaded KRLZomBud.jar (javaagent)
 
     // Use testPatched source set
@@ -589,20 +527,13 @@ task test_patched(type: Test) {
     def patchesJarPath = testpatchesJar.archiveFile.get().asFile.absolutePath
     def patchesPackageName = "io.github.karl3uwu.zombud.testpatches"
     // Deliberately broken mods (see testbroken/): each is its own jar = its own mod
-    def brokenJars = ['missing', 'argtype', 'optional'].collect { mod ->
-        def jarFile = tasks.named("testbroken${mod.capitalize()}Jar").get().archiveFile.get().asFile.absolutePath
+    def brokenJars = BROKEN_TEST_MODS.collect { mod ->
+        def jarFile = tasks.named(brokenJarTask(mod)).get().archiveFile.get().asFile.absolutePath
         "${jarFile}:io.github.karl3uwu.zombud.testbroken.${mod}"
     }.join(';')
 
-    // Gson must be on the bootstrap classpath so it is visible when premain() runs.
-    // Deferred to doFirst so the configuration is fully resolved before we iterate.
     doFirst {
-        def gsonJar = configurations.runtimeClasspath.find { it.name.contains("gson") }
-        if (!gsonJar) throw new GradleException("gson jar not found in runtimeClasspath")
-        def bcJar = configurations.runtimeClasspath.find { it.name.contains("bcprov") }
-        if (!bcJar) throw new GradleException("bouncycastle jar not found in runtimeClasspath")
-        jvmArgs "-Xbootclasspath/a:${gsonJar}${File.pathSeparator}${bcJar}"
-        jvmArgs "-javaagent:${shadowJar.archiveFile.get().asFile.absolutePath}=patches_jar=${patchesJarPath}:${patchesPackageName};${brokenJars},config_dir=.config,prop_prefix=krl"
+        addAgentJvmArgs(it, "patches_jar=${patchesJarPath}:${patchesPackageName};${brokenJars},config_dir=.config,prop_prefix=krl")
     }
 }
 
@@ -619,7 +550,8 @@ def sessionFixtureDir = layout.buildDirectory.dir('session-fixture').get().asFil
 
 task prepareSessionFixtures(type: JavaExec) {
     description = 'Builds mod folders and session files for the session-mode tests'
-    dependsOn shadowJar, 'testbrokenMissingJar', 'testbrokenArgtypeJar', 'testbrokenOptionalJar'
+    dependsOn shadowJar
+    dependsOn SESSION_TEST_MODS.collect(brokenJarTask)
     javaLauncher = javaToolchains.launcherFor(java.toolchain)
     classpath = files(shadowJar.archiveFile)
     mainClass = 'io.github.karl3uwu.zombud.Cli'
@@ -627,13 +559,13 @@ task prepareSessionFixtures(type: JavaExec) {
     doFirst {
         delete sessionFixtureDir
         def mods = new File(sessionFixtureDir, 'Zomboid/mods')
-        ['missing', 'argtype', 'optional'].each { mod ->
+        SESSION_TEST_MODS.each { mod ->
             def modId = "SessionTest${mod.capitalize()}"
             def dir = new File(mods, "${modId}/42")
             new File(dir, 'media/java').mkdirs()
             new File(dir, 'mod.info').text = "name=${modId}\nid=${modId}\njavaJarFile=media/java/${mod}.jar\njavaPkgName=io.github.karl3uwu.zombud.testbroken.${mod}\n"
             copy {
-                from tasks.named("testbroken${mod.capitalize()}Jar").get().archiveFile
+                from tasks.named(brokenJarTask(mod)).get().archiveFile
                 into new File(dir, 'media/java')
                 rename { "${mod}.jar" }
             }
@@ -701,10 +633,7 @@ def registerSessionTest = { String name, String testClass, String sessionFile, b
             systemProperty 'krl.session', sessionPath
         }
         doFirst {
-            def gsonJar = configurations.runtimeClasspath.find { it.name.contains("gson") }
-            def bcJar = configurations.runtimeClasspath.find { it.name.contains("bcprov") }
-            jvmArgs "-Xbootclasspath/a:${gsonJar}${File.pathSeparator}${bcJar}"
-            jvmArgs "-javaagent:${shadowJar.archiveFile.get().asFile.absolutePath}=config_dir=${configDir}"
+            addAgentJvmArgs(it, "config_dir=${configDir}")
         }
     }
 }
@@ -749,11 +678,12 @@ tasks.named('test', Test) {
     failOnNoDiscoveredTests = false
     
     // Force the task to always execute by making it produce output
-    outputs.file("${buildDir}/.test-completed")
-    
+    def testCompletedMarker = layout.buildDirectory.file('.test-completed')
+    outputs.file(testCompletedMarker)
+
     doLast {
         // Create a marker file to indicate tests completed
-        file("${buildDir}/.test-completed").createNewFile()
+        testCompletedMarker.get().asFile.createNewFile()
     }
 }
 

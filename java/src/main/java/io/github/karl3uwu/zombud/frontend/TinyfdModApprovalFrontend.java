@@ -36,16 +36,37 @@ public final class TinyfdModApprovalFrontend implements ModApprovalFrontend {
     }
 
     private static Boolean promptForEntry(JarBatchApprovalProtocol.Entry e) {
-        if (e.zbs.invalid()) {
-            String note = !Utils.isBlank(e.zbs.notice())
-                ? e.zbs.notice()
-                : "Invalid ZBS — load will be denied.";
-            tinyfdYesNo(
-                "ZBS invalid — this Java mod cannot be loaded.\n\n"
+        if (e.hardBlocked()) {
+            String note = e.steamBan != null
+                ? "Banned on the Steam Workshop" + (!Utils.isBlank(e.steamBan.reason()) ? ": " + e.steamBan.reason() : ".")
+                : (!Utils.isBlank(e.zbs.notice()) ? e.zbs.notice() : "Blocked by its signature state.");
+            tinyfdMessage(
+                "This Java mod cannot be loaded.\n\n"
+                    + "Mod: " + e.modId + "\n\n"
                     + note
                     + "\n\nIt will be denied."
             );
             return false;
+        }
+        if (e.invalidSignatureOverridable()) {
+            if (!Reflect.on("org.lwjgl.util.tinyfd.TinyFileDialogs").isPresent()) {
+                return false; // never take the no-dialog "default yes" fallback for an invalid signature
+            }
+            // Two "No"-default questions: the second one makes a mis-click on the first harmless.
+            Boolean first = tinyfdYesNo(
+                InvalidSignatureText.WARNING + "\n\n"
+                    + "Mod: " + e.modId + "\n\n"
+                    + "JAR: " + e.jarAbsolutePath + "\n\n"
+                    + "SHA-256: " + e.sha256 + "\n\n"
+                    + (!Utils.isBlank(e.zbs.notice()) ? "Details: " + e.zbs.notice() + "\n\n" : "")
+                    + InvalidSignatureText.LOAD_ANYWAY + "? (No denies it, recommended)",
+                "error");
+            if (!Boolean.TRUE.equals(first)) {
+                return false;
+            }
+            Boolean second = tinyfdYesNo(InvalidSignatureText.confirmLoad(1)
+                + "\n\nReally " + InvalidSignatureText.LOAD_ANYWAY.toLowerCase(Locale.ROOT) + "?", "error");
+            return Boolean.TRUE.equals(second);
         }
 
         String modified = formatDate(e.date);
@@ -78,6 +99,9 @@ public final class TinyfdModApprovalFrontend implements ModApprovalFrontend {
         if (e.zbs.invalid()) {
             return "invalid";
         }
+        if (e.zbs.unverified()) {
+            return "not verified (" + e.zbs.notice().lines().findFirst().orElse("") + ")";
+        }
         return "unsigned";
     }
 
@@ -88,10 +112,24 @@ public final class TinyfdModApprovalFrontend implements ModApprovalFrontend {
         return new SimpleDateFormat(DATE_FORMAT, Locale.ROOT).format(date);
     }
 
+    /** An information box with a single OK button. */
+    private static void tinyfdMessage(String msg) {
+        tinyfdBox(msg, "ok", "error", true);
+    }
+
     /**
      * Returns TRUE (Yes), FALSE (No), or null if the dialog could not be shown.
      */
     private static Boolean tinyfdYesNo(String msg) {
+        return tinyfdBox(msg, "yesno", "warning", false);
+    }
+
+    /** Yes/No with a custom icon ("error" for the invalid-signature warning); No is the default button. */
+    private static Boolean tinyfdYesNo(String msg, String icon) {
+        return tinyfdBox(msg, "yesno", icon, false);
+    }
+
+    private static Boolean tinyfdBox(String msg, String dialogType, String icon, boolean defaultYes) {
         Reflect r = Reflect.on("org.lwjgl.util.tinyfd.TinyFileDialogs");
         if (!r.isPresent()) {
             if (Core.getInstance().getGameVersion().isGreaterThan(GameVersion.parse("42.14"))) {
@@ -113,7 +151,7 @@ public final class TinyfdModApprovalFrontend implements ModApprovalFrontend {
                                 boolean.class
                             },
                             "tinyfd_messageBox"))
-                .invokeExact("tinyfd_messageBox", DIALOG_TITLE, msg, "yesno", "warning", false);
+                .invokeExact("tinyfd_messageBox", DIALOG_TITLE, msg, dialogType, icon, defaultYes);
         } catch (Throwable t) {
             Logger.error("Could not show dialog: " + t);
             return null;

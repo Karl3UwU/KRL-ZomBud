@@ -18,6 +18,9 @@ public final class ModIdentity {
     /** File name of the agent jar, in the mod's {@code libs/} folder and in the game folder. */
     public static final String JAR_NAME = MOD_ID + ".jar";
 
+    /** KRL ZomBud's own Java package (the agent; the public API is {@code AGENT_PKG + ".api"}). */
+    public static final String AGENT_PKG = ModIdentity.class.getPackageName();
+
     /** Upstream ZombieBuddy's mod id (used only to detect and warn about upstream being installed too). */
     public static final String LEGACY_MOD_ID = "ZombieBuddy";
 
@@ -39,7 +42,7 @@ public final class ModIdentity {
     /** Our own package (running as the agent) and upstream ZombieBuddy's are never loaded as a mod's Java side. */
     public static boolean isNeverLoadedAsMod(String javaPkgName) {
         return javaPkgName != null
-            && (javaPkgName.equals(ModIdentity.class.getPackageName()) || javaPkgName.equals(LEGACY_JAVA_PKG));
+            && (javaPkgName.equals(AGENT_PKG) || javaPkgName.equals(LEGACY_JAVA_PKG));
     }
 
     public static boolean isLegacyModId(String modId) {

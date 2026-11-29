@@ -20,6 +20,8 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
 
+import io.github.karl3uwu.zombud.core.SteamHttp;
+
 /**
  * Steam Workshop API client for fetching mod details and ban status.
  */
@@ -81,19 +83,67 @@ public final class SteamWorkshop {
     static final Duration HTTP_TIMEOUT = parseHttpTimeout();
     private static HttpClient httpClient;
 
+    /**
+     * Hard overall deadline for one Steam HTTP exchange (connect, headers and body). The JDK request timeout only
+     * covers the time until the response headers arrive, so a stalled body or stuck stream could otherwise block
+     * the game thread forever (upstream issue #153). Package-visible so tests can shorten it.
+     */
+    static volatile Duration requestDeadline = HTTP_TIMEOUT;
+
+    /** Longest total wait spent honouring {@code Retry-After} on HTTP 429/503 (one retry at most). */
+    static volatile Duration maxRetryWait = Duration.ofSeconds(3);
+
+    /** Base URL for GetPublishedFileDetails; package-visible for tests. */
+    static volatile String publishedFileDetailsUrl = STEAM_GET_PUBLISHED_FILE_DETAILS_URL;
+
+    /** Base URL for fetching author profile pages (key lookup); package-visible for tests. */
+    static volatile String profileBaseUrl = "https://steamcommunity.com/profiles/";
+
     /** Built lazily: HttpClient creation opens a Selector, which can fail on some platforms (e.g. Wine/Proton) and must not break class init. */
     static synchronized HttpClient http() throws IOException {
         if (httpClient == null) {
-            try {
-                httpClient = HttpClient.newBuilder()
-                    .connectTimeout(HTTP_TIMEOUT)
-                    .followRedirects(HttpClient.Redirect.NORMAL)
-                    .build();
-            } catch (RuntimeException | Error e) {
-                throw new IOException("Could not create HTTP client: " + e, e);
-            }
+            httpClient = SteamHttp.newClient(HTTP_TIMEOUT); // HTTP/1.1 only: a stuck h2 stream is what hung #153
         }
         return httpClient;
+    }
+
+    /** Replaces the shared client (tests); {@code null} rebuilds the default one on next use. */
+    static synchronized void setHttpClientForTests(HttpClient client) {
+        httpClient = client;
+    }
+
+    /** URL of the author profile page that is fetched for {@code JavaModZBS:} keys. */
+    static String profileFetchUrl(SteamID64 steamId) {
+        return profileBaseUrl + steamId.value() + "/";
+    }
+
+    /**
+     * Sends {@code req} with a hard overall deadline ({@link #requestDeadline}); see krl-core's {@link SteamHttp}.
+     * On timeout the exchange is cancelled and an {@link IOException} is thrown.
+     */
+    static HttpResponse<String> sendBounded(HttpRequest req, HttpResponse.BodyHandler<String> handler)
+            throws IOException, InterruptedException {
+        return SteamHttp.sendBounded(http(), req, handler, requestDeadline);
+    }
+
+    /** {@link #sendBounded} plus one retry on HTTP 429/503 within {@link #maxRetryWait} (krl-core's {@link SteamHttp}). */
+    static HttpResponse<String> sendWithRetry(HttpRequest req, HttpResponse.BodyHandler<String> handler)
+            throws IOException, InterruptedException {
+        return SteamHttp.sendWithRetry(http(), req, handler, requestDeadline, maxRetryWait, KnownAuthors.LOG);
+    }
+
+    /**
+     * The author's {@code JavaModZBS:} keys from their profile page (answers cached like other Steam responses for
+     * {@code http_cache_ttl}). Throws on any network problem or non-200 answer.
+     */
+    static List<String> fetchProfileKeys(SteamID64 sid) throws IOException {
+        String url = profileFetchUrl(sid);
+        String body = getCachedBody(url, "");
+        if (body == null) {
+            body = SteamHttp.fetchProfile(http(), url, HTTP_TIMEOUT, requestDeadline, maxRetryWait, KnownAuthors.LOG);
+            putCachedBody(url, "", body);
+        }
+        return SteamHttp.parseProfileKeys(body);
     }
 
     private static Duration parseHttpTimeout() {
@@ -152,22 +202,23 @@ public final class SteamWorkshop {
                 .append(URLEncoder.encode(Long.toString(chunk.get(i).value()), java.nio.charset.StandardCharsets.UTF_8));
         }
         String requestBody = bodySb.toString();
-        String responseBody = getCachedBody(STEAM_GET_PUBLISHED_FILE_DETAILS_URL, requestBody);
+        String url = publishedFileDetailsUrl;
+        String responseBody = getCachedBody(url, requestBody);
         if (responseBody == null) {
             HttpRequest req = HttpRequest.newBuilder()
-                .uri(URI.create(STEAM_GET_PUBLISHED_FILE_DETAILS_URL))
+                .uri(URI.create(url))
                 .timeout(HTTP_TIMEOUT)
                 .header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
                 .POST(HttpRequest.BodyPublishers.ofString(requestBody))
                 .build();
-            HttpResponse<String> resp = http().send(req, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> resp = sendWithRetry(req, HttpResponse.BodyHandlers.ofString());
             if (resp.statusCode() != 200) {
                 setUnknownDetails(out, new HashSet<>(chunk),
                     "Steam API request failed (HTTP " + resp.statusCode() + ")");
                 return;
             }
             responseBody = resp.body();
-            putCachedBody(STEAM_GET_PUBLISHED_FILE_DETAILS_URL, requestBody, responseBody);
+            putCachedBody(url, requestBody, responseBody);
         }
         JsonElement root = JsonParser.parseString(responseBody);
         JsonElement response = root != null && root.isJsonObject() ? root.getAsJsonObject().get("response") : null;

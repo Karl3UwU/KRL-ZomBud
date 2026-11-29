@@ -1,6 +1,6 @@
-# ZombieBuddy Modding Guide
+# KRL ZomBud Modding Guide
 
-This guide covers creating Java mods that use ZombieBuddy for bytecode patching and Lua integration.
+This guide covers creating Java mods that use KRL ZomBud for bytecode patching and Lua integration.
 
 ---
 
@@ -90,7 +90,7 @@ Set up a Gradle project with the following dependencies:
 
 ```gradle
 dependencies {
-    // ZombieBuddy API (compile-only, provided at runtime)
+    // KRL ZomBud API (compile-only, provided at runtime)
     compileOnly files("path/to/KRLZomBud.jar")
     
     // Project Zomboid classes (compile-only)
@@ -115,7 +115,7 @@ public class Main {
 }
 ```
 
-**Patches-only mod**: If your mod only contains patches and doesn't need initialization code, you can omit the Main class entirely. ZombieBuddy will automatically discover and apply all `@Patch` annotated classes in the package.
+**Patches-only mod**: If your mod only contains patches and doesn't need initialization code, you can omit the Main class entirely. KRL ZomBud will automatically discover and apply all `@Patch` annotated classes in the package.
 
 ---
 
@@ -400,7 +400,7 @@ cp build/libs/YourMod.jar ~/Zomboid/mods/YourMod/[version]/media/java/
 
 ## Signing Your Mod (Optional)
 
-ZombieBuddy supports **ZBS signatures** - Ed25519 cryptographic signatures that verify mod authorship. When a signed mod is loaded, ZombieBuddy can verify that the JAR was signed by the author whose public key is published on their Steam profile.
+KRL ZomBud supports **ZBS signatures** - Ed25519 cryptographic signatures that verify mod authorship. When a signed mod is loaded, KRL ZomBud can verify that the JAR was signed by the author whose public key is published on their Steam profile.
 
 For the trust model and limitations of signing, see [Mod Signing](ModSigning.md).
 
@@ -439,7 +439,7 @@ Add to your `build.gradle`:
 ```groovy
 plugins {
     id 'java'
-    id 'io.github.zed-0xff.zb-gradle-plugin' version '1.0.0'
+    id 'io.github.zed-0xff.zb-gradle-plugin' version '1.0.3'
 }
 
 zbSigning {
@@ -472,10 +472,33 @@ Add the `JavaModZBS:...` string to your Steam profile summary (one-time setup). 
 
 ## Testing
 
-1. Ensure ZombieBuddy is installed and configured (see [Installation Guide](Installation.md))
+1. Ensure KRL ZomBud is installed and configured (see [Installation Guide](Installation.md))
 2. Enable your mod in the Project Zomboid mod manager
 3. Launch the game and check the console for your mod's output
 4. Use `verbosity=2` in launch options for detailed patch logging
+
+---
+
+## Loader internals and DevAccess
+
+Mods use the `io.github.karl3uwu.zombud.api` package. Read-only facts about the game are in `api.Env`
+(`cacheDir()`, `isClient()`, `isServer()`, `isHiRes()`). The loader's `Instrumentation` and its agent arguments are
+not available to mods: `Loader.getInstrumentation()`, `LoaderContext.instrumentation()` and `Agent.arguments()` are
+not public any more, and the config directory is fixed at game start.
+
+The one exception is the KRL DevTools mod (mod id `KRLDevTools`, built from `java/devtools`), which gets them through
+`api.DevAccess`:
+
+```java
+Instrumentation inst = DevAccess.instrumentation();   // SecurityException unless allowed
+Map<String, String> args = DevAccess.arguments();     // read-only
+boolean on = DevAccess.isEnabled();                   // any mod may ask; grants nothing
+```
+
+Both getters throw `SecurityException` unless the user started the game with `devtools=true` (or set it in
+`config.json` / the launcher's Settings page) **and** the calling class comes from the `KRLDevTools` mod's jar. Call
+them from the mod's own classes, not from `@Patch` advice: advice is copied into the game class, which then counts as
+the caller. Don't hand the results to other mods. See [SecurityModel.md](SecurityModel.md#developer-access-devaccess).
 
 ---
 
@@ -490,7 +513,8 @@ Add the `JavaModZBS:...` string to your Steam profile summary (one-time setup). 
 
 ## Example Mods
 
-Looking for examples to learn from? Check out these mods built with ZombieBuddy:
+Looking for examples to learn from? Check out these mods built by Zed for upstream ZombieBuddy (they need the updates in
+[MigratingFromZombieBuddy.md](MigratingFromZombieBuddy.md) before they load in KRL ZomBud):
 
 - **[ZBLuaPerfMon](https://github.com/zed-0xff/ZBLuaPerfMon)**: A real-time Lua performance monitor and On-Screen Display (OSD). Demonstrates high-precision timing and core game engine patching.
 - **[ZBHelloWorld](https://github.com/zed-0xff/ZBHelloWorld)**: A simple example mod demonstrating how to patch UI rendering methods. Shows the basic structure with `javaPkgName` and a Main class.

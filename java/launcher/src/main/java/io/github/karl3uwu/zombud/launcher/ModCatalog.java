@@ -16,9 +16,14 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 import io.github.karl3uwu.zombud.core.Approvals;
+import io.github.karl3uwu.zombud.core.AuthorRegistry;
 import io.github.karl3uwu.zombud.core.InstalledMod;
+import io.github.karl3uwu.zombud.core.LoaderConfig;
 import io.github.karl3uwu.zombud.core.ModScanner;
 import io.github.karl3uwu.zombud.core.Resolver;
+import io.github.karl3uwu.zombud.core.SigLog;
+import io.github.karl3uwu.zombud.core.VerifiedKeyCache;
+import io.github.karl3uwu.zombud.core.ZbsVerifier;
 
 /**
  * Installed mods, jar hashes, approvals and saved mod sets: everything the launcher needs to turn a mod list into a
@@ -33,9 +38,11 @@ public final class ModCatalog {
     private final String loaderVersion;
     private final Map<String, InstalledMod> installed;
     private final Map<String, String> shaCache = new ConcurrentHashMap<>();
+    private volatile boolean shaDirty;
     private final Path approvalsFile;
     private Approvals approvals;
     private String approvalsProblem;
+    private volatile JarSignatures signatures;
 
     private ModCatalog(Path krlDir, String gameBuild, String loaderVersion, Map<String, InstalledMod> installed, Path approvalsFile) {
         this.krlDir = krlDir;
@@ -45,6 +52,38 @@ public final class ModCatalog {
         this.approvalsFile = approvalsFile;
         loadShaCache();
         reloadApprovals();
+        // the loader's files live together in ~/.krl_zombud: approvals, config.json, verified_author_keys.json
+        this.signatures = approvalsFile != null
+            ? JarSignatures.standard(approvalsFile.resolveSibling(VerifiedKeyCache.FILE_NAME), null)
+            : JarSignatures.offline(AuthorRegistry.bundled(JarSignatures.class, SigLog.NONE), ZbsVerifier.KeyCache.NONE);
+    }
+
+    /** Replaces the signature checker (tests: no network). */
+    void setSignatures(JarSignatures signatures) {
+        this.signatures = signatures;
+    }
+
+    /**
+     * {@code block_invalid_signatures} from the loader's {@code config.json} next to the approvals file. False when
+     * missing or unreadable (the agent then uses its own default too, and still re-checks every jar in the game).
+     */
+    public boolean blockInvalidSignatures() {
+        if (approvalsFile == null) return false;
+        try {
+            return LoaderConfig.load(approvalsFile.resolveSibling(LoaderConfig.FILE_NAME)).blockInvalidSignatures();
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Checks the {@code .zbs} signatures of the resolution's Java jars, so the next {@link #resolve} knows which are
+     * invalid. May use the network (bounded by a hard deadline): call it off the EDT.
+     */
+    public void verifySignatures(Resolver.Resolution res) {
+        List<Resolver.Jar> jars = new ArrayList<>();
+        for (Resolver.Entry e : res.entries()) jars.addAll(e.jars());
+        signatures.verifyAll(jars);
     }
 
     /** Scans the mod folders (mod.info texts cached in {@code <KRL>\cache\mod-index.bin}). */
@@ -94,9 +133,16 @@ public final class ModCatalog {
     }
 
     public Resolver.Resolution resolve(List<String> ids) {
+        Approvals a = approvals;
+        JarSignatures sigs = signatures;
         Resolver r = new Resolver(installed, gameBuild, loaderVersion, this::sha256,
-            sha -> approvals == null ? null : approvals.decision(sha));
-        return r.resolve(ids);
+            sha -> a == null ? null : a.decision(sha),
+            new Resolver.Signatures(sigs::lookup, sha -> a != null && a.loadAsUnsigned(sha), blockInvalidSignatures()));
+        try {
+            return r.resolve(ids);
+        } finally {
+            flushShaCache(); // once per batch of new hashes, not once per jar
+        }
     }
 
     /** Records approve/deny for jars (keyed by the resolver's jar) and writes the approvals file. */
@@ -109,6 +155,35 @@ public final class ModCatalog {
             approvals.decide(id, ws, j.sha256(), allow);
         }
         approvals.save();
+    }
+
+    /**
+     * Writes what the approval prompt decided: plain allows and denies, and the explicit "Load anyway as unsigned"
+     * allows ({@code load_as_unsigned: true}) for jars whose signature is invalid. Nothing to write: no file change.
+     */
+    public void apply(Resolver.Resolution res, ApprovalPrompt.Outcome outcome) throws IOException {
+        if (outcome.isEmpty()) return;
+        if (approvals == null) throw new IOException("approvals file can't be changed: " + approvalsProblem);
+        for (Resolver.Jar j : outcome.allow()) approvals.decide(ownerId(res, j), ownerWorkshopId(res, j), j.sha256(), true);
+        for (Resolver.Jar j : outcome.deny()) approvals.decide(ownerId(res, j), ownerWorkshopId(res, j), j.sha256(), false);
+        for (Resolver.Jar j : outcome.loadAsUnsigned()) {
+            approvals.decideLoadAsUnsigned(ownerId(res, j), ownerWorkshopId(res, j), j.sha256());
+        }
+        approvals.save();
+    }
+
+    private static Resolver.Entry owner(Resolver.Resolution res, Resolver.Jar j) {
+        return res.entries().stream().filter(e -> e.jars().contains(j)).findFirst().orElse(null);
+    }
+
+    private static String ownerId(Resolver.Resolution res, Resolver.Jar j) {
+        Resolver.Entry o = owner(res, j);
+        return o != null ? o.id() : j.pkg();
+    }
+
+    private static Long ownerWorkshopId(Resolver.Resolution res, Resolver.Jar j) {
+        Resolver.Entry o = owner(res, j);
+        return o != null && o.mod() != null ? o.mod().workshopId() : null;
     }
 
     /** The launch for a resolved list: installed mods only, approved jars only. */
@@ -127,7 +202,10 @@ public final class ModCatalog {
 
     // ---- jar hashes ------------------------------------------------------------------------------------------------
 
-    /** SHA-256 hex of a file, cached by path, size and time (also on disk); null when unreadable. */
+    /**
+     * SHA-256 hex of a file, cached by path, size and time; null when unreadable. New hashes reach the disk cache on
+     * {@link #flushShaCache} (after each {@link #resolve}); losing them only means hashing those jars again.
+     */
     public String sha256(Path file) {
         String key;
         try {
@@ -144,7 +222,7 @@ public final class ModCatalog {
             for (int n; (n = in.read(buf)) > 0; ) md.update(buf, 0, n);
             String sha = HexFormat.of().formatHex(md.digest());
             shaCache.put(key, sha);
-            saveShaCache();
+            shaDirty = true;
             return sha;
         } catch (Exception e) {
             return null;
@@ -166,14 +244,36 @@ public final class ModCatalog {
         }
     }
 
-    private synchronized void saveShaCache() {
+    /**
+     * Writes the hash cache when hashes were added since the last write, dropping entries whose jar is gone or has
+     * changed (size or time no longer match the key). Written to a temporary file first, then moved over.
+     */
+    synchronized void flushShaCache() {
+        if (!shaDirty) return;
+        shaDirty = false;
+        shaCache.keySet().removeIf(k -> !stillCurrent(k));
         try {
             Files.createDirectories(shaFile().getParent());
             StringBuilder sb = new StringBuilder();
             shaCache.forEach((k, v) -> sb.append(k).append('\t').append(v).append('\n'));
-            Files.writeString(shaFile(), sb.toString(), StandardCharsets.UTF_8);
+            Path tmp = shaFile().resolveSibling("sha256.txt.tmp");
+            Files.writeString(tmp, sb.toString(), StandardCharsets.UTF_8);
+            Files.move(tmp, shaFile(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException | RuntimeException ignored) {
             // no cache
+        }
+    }
+
+    /** A cache key ({@code path|size|millis}) whose file still exists with that size and time. */
+    private static boolean stillCurrent(String key) {
+        int t = key.lastIndexOf('|'), s = t > 0 ? key.lastIndexOf('|', t - 1) : -1;
+        if (s <= 0) return false;
+        try {
+            BasicFileAttributes a = Files.readAttributes(Path.of(key.substring(0, s)), BasicFileAttributes.class);
+            return a.isRegularFile() && Long.parseLong(key.substring(s + 1, t)) == a.size()
+                && Long.parseLong(key.substring(t + 1)) == a.lastModifiedTime().toMillis();
+        } catch (IOException | RuntimeException e) {
+            return false;
         }
     }
 
@@ -220,10 +320,17 @@ public final class ModCatalog {
         Files.writeString(modSetsDir().resolve(safeName(name) + ".txt"), String.join("\n", ids) + "\n", StandardCharsets.UTF_8);
     }
 
-    /** File-name-safe set name: letters, digits, space, dash, underscore, dot. */
+    private static final java.util.regex.Pattern RESERVED =
+        java.util.regex.Pattern.compile("(?i)(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(\\..*)?");
+
+    /**
+     * File-name-safe set name: letters and digits of any script, space, dash, underscore, dot. Names Windows reserves
+     * for devices ({@code con}, {@code nul}, {@code com1}, also with an extension) and names starting with a dot get
+     * a leading underscore.
+     */
     static String safeName(String name) {
-        String s = name == null ? "" : name.trim().replaceAll("[^A-Za-z0-9 ._-]", "_");
-        return s.isEmpty() || s.startsWith(".") ? "_" + s : s;
+        String s = name == null ? "" : name.trim().replaceAll("[^\\p{L}\\p{N} ._-]", "_");
+        return s.isEmpty() || s.startsWith(".") || RESERVED.matcher(s.strip()).matches() ? "_" + s : s;
     }
 
     /** Mods by display name, for the picker. */

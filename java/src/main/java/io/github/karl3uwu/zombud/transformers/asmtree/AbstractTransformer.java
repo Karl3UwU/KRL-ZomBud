@@ -3,6 +3,7 @@ package io.github.karl3uwu.zombud.transformers.asmtree;
 import java.lang.reflect.Modifier;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 import org.objectweb.asm.ClassReader;
@@ -20,7 +21,7 @@ import io.github.karl3uwu.zombud.transformers.ClassContext;
 import io.github.karl3uwu.zombud.transformers.Transformer;
 
 abstract class AbstractTransformer extends Transformer {
-    private static final HashMap<String, Map<Integer, String>> _methodArgNamesCache = new HashMap<>();
+    private static final Map<String, Map<Integer, String>> _methodArgNamesCache = new ConcurrentHashMap<>();
 
     static {
         Logger.addFormatter( ClassNode.class,     o -> ("<ClassNode "  + ((ClassNode)o).name  + ">").replace(" io/github/karl3uwu/zombud/", " ") );
@@ -57,8 +58,7 @@ abstract class AbstractTransformer extends Transformer {
         }
 
         String cacheKey = m_ctx.className() + "|" + mn.name + "|" + mn.desc;
-        _methodArgNamesCache.computeIfAbsent(cacheKey, k -> getArgNames(mn));
-        return _methodArgNamesCache.get(cacheKey).get(pidx);
+        return _methodArgNamesCache.computeIfAbsent(cacheKey, k -> getArgNames(mn)).get(pidx);
     }
 
     // overridden by subclasses

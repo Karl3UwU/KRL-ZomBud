@@ -135,14 +135,16 @@ public final class SessionWriter {
     }
 
     /** The request a session file was written for (to retry it after the launcher itself was closed). */
-    @SuppressWarnings("unchecked")
     public static LaunchRequest readRequest(Path sessionFile) throws IOException {
-        Map<String, Object> o;
         try {
-            o = Json.parseObject(Files.readString(sessionFile, StandardCharsets.UTF_8));
-        } catch (RuntimeException e) {
-            throw new IOException(sessionFile + ": " + e.getMessage(), e);
+            return parseRequest(Json.parseObject(Files.readString(sessionFile, StandardCharsets.UTF_8)));
+        } catch (RuntimeException e) { // bad JSON, or a field of the wrong type / missing (ClassCastException, NPE...)
+            throw new IOException(sessionFile + ": not a usable session file (" + e + ")", e);
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static LaunchRequest parseRequest(Map<String, Object> o) {
         List<LaunchRequest.SessionMod> mods = new ArrayList<>();
         for (Object mo : (List<Object>) o.getOrDefault("mods", List.of())) {
             Map<String, Object> m = (Map<String, Object>) mo;

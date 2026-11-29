@@ -184,6 +184,20 @@ class ScanAndResolveTest {
     }
 
     @Test
+    void subpackageOfOwnPackageIsARealMod() throws Exception {
+        // KRL DevTools lives in io.github.karl3uwu.zombud.devtools: it must get its Java part like any mod
+        // (in game 2026-11-29 the launcher left its jar out of the session).
+        Path local = user.resolve("mods");
+        Path dir = Fixture.mod(local, "KRLDevTools", "42", "id=KRLDevTools", "javaJarFile=media/java/KRLDevTools.jar",
+            "javaPkgName=io.github.karl3uwu.zombud.devtools", "KRLVersionMin=0.1.0-alpha");
+        Fixture.jar(dir.resolve("media/java/KRLDevTools.jar"), "devtools");
+        installed = ModScanner.scan(ModScanner.roots(user, List.of(lib)), "42.22.2", null);
+        Resolver.Entry e = resolver("3.0.0").resolve(List.of("KRLDevTools")).entry("KRLDevTools");
+        assertEquals(1, e.jars().size());
+        assertEquals("io.github.karl3uwu.zombud.devtools", e.jars().get(0).pkg());
+    }
+
+    @Test
     void approvalsFileKeepsOtherEntries() throws Exception {
         Path f = Fixture.write(tmp.resolve(".krl_zombud").resolve("mod_approvals.json"),
             "{\"formatVersion\": 2, \"mods\": [{\"id\": \"A\", \"workshop_id\": 1, \"jar_hash\": \"AAAA\", \"decision\": true, \"author_id\": 76561198043849998}], \"extra\": 1}");

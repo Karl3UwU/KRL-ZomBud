@@ -1,12 +1,14 @@
-# ZombieBuddy Installation Guide
+# KRL ZomBud Installation Guide
 
-This guide covers installing ZombieBuddy for end users who want to use Java mods.
+This guide covers installing KRL ZomBud for players who want to use Java mods. KRL ZomBud is a fork of
+[ZombieBuddy](https://github.com/zed-0xff/ZombieBuddy) by Zed (see [RENAME.md](RENAME.md)); it does not need
+ZombieBuddy installed.
 
 ---
 
 ## Security Warning
 
-> **⚠️ IMPORTANT**: Unlike Lua mods which run in a sandboxed environment, **Java mods are completely unrestricted** and can execute any code with full system permissions. By installing ZombieBuddy and enabling Java mods, you are granting them the ability to:
+> **⚠️ IMPORTANT**: Unlike Lua mods which run in a sandboxed environment, **Java mods are completely unrestricted** and can execute any code with full system permissions. By installing KRL ZomBud and enabling Java mods, you are granting them the ability to:
 > - Access and modify any game files or data
 > - Access your file system outside the game directory
 > - Perform network operations
@@ -14,13 +16,15 @@ This guide covers installing ZombieBuddy for end users who want to use Java mods
 >
 > **Only install and enable Java mods from sources you trust completely.** Review the source code if available, and be aware that malicious Java mods could potentially harm your system or compromise your data. You install and use Java mods at your own risk.
 >
-> To mitigate this, ZombieBuddy will **prompt you before loading any new or changed Java mod JAR** (see [Java Mod Approval & Policy](#java-mod-approval--policy) below). No JAR is loaded until you explicitly approve it.
+> To mitigate this, KRL ZomBud will **prompt you before loading any new or changed Java mod JAR** (see [Java Mod Approval & Policy](#java-mod-approval--policy) below). No JAR is loaded until you explicitly approve it.
+>
+> What approvals, signatures and the Steam checks do and don't guarantee: [SecurityModel.md](SecurityModel.md).
 
 ---
 
 ## Java Mod Approval & Policy
 
-**No JAR will sneak in.** When ZombieBuddy sees a Java mod JAR it hasn't seen before (or a previously-approved JAR whose contents changed), it shows a native dialog with:
+**No JAR will sneak in.** When KRL ZomBud sees a Java mod JAR it hasn't seen before (or a previously-approved JAR whose contents changed), it shows a native dialog with:
 
 - The mod id
 - The full path to the JAR
@@ -71,13 +75,13 @@ Messages go to standard error, including redirected files/pipes. If that handle 
 
 ## Windows (Automated Installer)
 
-The easiest way to install ZombieBuddy on Windows is using the automated installer:
+The easiest way to install KRL ZomBud on Windows is using the automated installer:
 
 1. **Download the latest `KRLZomBudInstaller.exe`** from the [GitHub Releases](https://github.com/Karl3UwU/KRL-ZomBud/releases) page.
 2. **Put `zbNative.dll` and `KRLZomBud.jar` next to the installer** (the release download has them together), run it
    and choose **Install KRL ZomBud**.
 3. **Choose what launch mode to patch**:
-   - **Both**: patches `ProjectZomboid64.json` for Normal Launch and `ProjectZomboid64.bat` for Alternate Launch. It removes an existing ZombieBuddy Steam launch option after showing that change in the confirmation preview, so Normal Launch requests the native agent only once.
+   - **Both**: patches `ProjectZomboid64.json` for Normal Launch and `ProjectZomboid64.bat` for Alternate Launch. It removes an existing ZombieBuddy or KRL ZomBud Steam launch option after showing that change in the confirmation preview, so Normal Launch requests the native agent only once.
    - **Normal Launch**: then choose `ProjectZomboid64.json`, Steam launch options, or both.
    - **Alternate Launch**: patches `ProjectZomboid64.bat`.
 4. **Review the confirmation preview**. The installer lists every system change before applying it.
@@ -100,38 +104,64 @@ The installer will:
 
 If Steam launch options need to be changed, the installer asks you to close Steam at that point. It does not require Steam to be closed for launcher JSON/BAT edits or file copies.
 
-ZombieBuddy's Java agent already ignores duplicate initialization. Using one injection point avoids a redundant native-agent load request; it does not fix duplicate Java patch application. Game updates or Steam file verification can overwrite JSON/BAT patches, so rerun the installer if they are lost. For Normal Launch that survives game updates, choose **Normal Launch → Steam launch options**.
+KRL ZomBud's Java agent already ignores duplicate initialization. Using one injection point avoids a redundant native-agent load request; it does not fix duplicate Java patch application. Game updates or Steam file verification can overwrite JSON/BAT patches, so rerun the installer if they are lost. For Normal Launch that survives game updates, choose **Normal Launch → Steam launch options**.
 
-The same installer can also uninstall ZombieBuddy later. Run it again and choose **Uninstall ZombieBuddy**.
+The same installer can also uninstall KRL ZomBud later. Run it again and choose **Uninstall KRL ZomBud** (see
+[Uninstall.md](Uninstall.md)).
+
+The installer installs the loader only (`zbNative.dll` and `KRLZomBud.jar` in the game folder and the launch hook).
+You still need the **mod folder** in `Zomboid\mods\KRLZomBud\` and the mod enabled in the game (steps 2 and 5 of
+[Manual Installation](#manual-installation)) so that mods with `require=\KRLZomBud` can be enabled.
 
 ---
 
 ## macOS and Linux (Manual Installation)
 
-ZombieBuddy requires manual installation on these platforms as it runs as a Java agent. Follow the steps in the **Manual Installation** section below.
+The installer is Windows-only. On macOS and Linux, follow the **Manual Installation** steps below.
 
 ---
 
 ## Manual Installation
 
-If you prefer to install manually on Windows, or are on macOS/Linux, follow these steps:
+If you prefer to install manually on Windows, or are on macOS/Linux, follow these steps.
+
+### Why two pieces?
+
+KRL ZomBud has two parts, and you need both:
+
+- **`KRLZomBud.jar` in the game folder** (plus `zbNative.dll` on Windows) is the loader itself. The launch option
+  starts it as a Java agent before the game, and it is what loads and patches Java mods. The game never runs it from
+  the mods folder.
+- **The `KRLZomBud` mod folder in `Zomboid/mods/`** is a normal game mod with the id `KRLZomBud`. Java mods declare
+  `require=\KRLZomBud` in their `mod.info`, and the game only lets you enable them when a mod with that id is
+  installed and enabled. It also holds KRL ZomBud's Lua and UI files.
 
 ### 1. Download the mod
 
-From the Steam Workshop or GitHub releases.
+From the [GitHub releases](https://github.com/Karl3UwU/KRL-ZomBud/releases). KRL ZomBud has no Steam Workshop item
+yet; upstream ZombieBuddy's Workshop items are a different mod and don't work with it.
 
 ### 2. Extract the mod
 
-Extract to your Project Zomboid mods directory:
-- **Windows**: `%USERPROFILE%\Zomboid\mods\ZombieBuddy\`
-- **Linux/Mac**: `~/Zomboid/mods/ZombieBuddy/`
+Extract the **whole mod folder** (the folder with `42/`, `common/` and `libs/` inside it), not only the jar, into your
+Project Zomboid mods directory, so that the result looks like this:
+
+- **Windows**: `%USERPROFILE%\Zomboid\mods\KRLZomBud\42\mod.info`
+- **Linux/macOS**: `~/Zomboid/mods/KRLZomBud/42/mod.info`
+
+The folder must be named `KRLZomBud`, and `libs/KRLZomBud.jar` must stay next to `42/` (`42/mod.info` points to
+`../libs/KRLZomBud.jar`).
 
 ### 3. Copy files to the game directory
 
 **macOS and Linux**:
-- Copy `KRLZomBud.jar` from the mod's `libs/` directory to:
+- Copy `KRLZomBud.jar` from the mod's `libs/` directory to the folder that holds the game's `projectzomboid.jar`:
   - **macOS**: `~/Library/Application Support/Steam/steamapps/common/ProjectZomboid/Project Zomboid.app/Contents/Java/`
-  - **Linux**: The equivalent Java directory in your Steam installation (typically `~/.steam/steam/steamapps/common/ProjectZomboid/projectzomboid/`)
+  - **Linux**: typically `~/.steam/steam/steamapps/common/ProjectZomboid/projectzomboid/`
+
+  > **Not verified for KRL ZomBud:** these paths come from upstream's guide and haven't been tested with KRL ZomBud on
+  > macOS or Linux yet. If `projectzomboid.jar` is somewhere else in your install, put `KRLZomBud.jar` next to it.
+  > Reports are welcome in the [issue tracker](https://github.com/Karl3UwU/KRL-ZomBud/issues).
 
 **Windows**:
 - Copy **both** `KRLZomBud.jar` and `zbNative.dll` from the mod's `libs/` directory to the game directory:
@@ -180,6 +210,10 @@ Or with maximum verbosity (shows all debug output):
 -javaagent:KRLZomBud.jar=verbosity=2 --
 ```
 
+> **Not verified for KRL ZomBud:** `-javaagent:KRLZomBud.jar` is resolved relative to the game's working directory,
+> which upstream's guide assumes is the folder with `projectzomboid.jar`. This setup comes from upstream and hasn't been tested with KRL
+> ZomBud on macOS or Linux yet. If the game doesn't show the KRL ZomBud watermark, try the jar's absolute path.
+
 **Windows**:
 
 ```
@@ -215,15 +249,16 @@ For a complete list of command-line parameters, see [CommandLine.md](CommandLine
 
 ### 5. Enable the mod
 
-Enable ZombieBuddy in the Project Zomboid mod manager (if you want to use mods that depend on ZombieBuddy).
+Enable **KRL ZomBud** in the Project Zomboid mod manager, together with the Java mods that require it.
 
 ### 6. Launch the game
 
-ZombieBuddy will load automatically as a Java agent.
+KRL ZomBud loads automatically as a Java agent. The first time a Java mod jar is found, you are asked to approve it
+(see [Java Mod Approval & Policy](#java-mod-approval--policy)).
 
 ---
 
 ## Verifying Installation
 
-You can confirm ZombieBuddy is working by checking top left screen corner during game loading or the main menu.
-You should see a ZombieBuddy icon and "ZombieBuddy vX.Y.Z loaded" text.
+During game loading and in the main menu, the top left corner of the screen shows the KRL ZomBud icon and
+"KRL ZomBud vX.Y.Z loaded".

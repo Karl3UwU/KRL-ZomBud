@@ -38,5 +38,5 @@ Out of scope:
   purpose of the loader. A way to load or run a mod *without* the approval or signature checks that should apply is in
   scope.
 - Project Zomboid, Steam and the bundled Java runtime.
-- The experimental developer tools (`patches/experimental`, enabled only with the `experimental` agent option), unless
-  they are reachable without that option.
+- The KRL DevTools mod (`java/devtools`, a separate optional mod), unless it or `api.DevAccess` grants developer
+  access without `devtools=true`, or to a mod other than KRL DevTools.

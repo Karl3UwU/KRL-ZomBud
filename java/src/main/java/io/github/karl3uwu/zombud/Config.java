@@ -16,7 +16,18 @@ record Config(
     Map<String, Config.PreloadMod> preload_mods,
     boolean auto_fix_mod_order,
     boolean fix_approval_dialog_cursor,
-    boolean fix_macos_retina
+    boolean fix_macos_retina,
+    /**
+     * true: a jar whose .zbs signature is invalid is always blocked. false (default): it is shown in the approval
+     * dialog with a strong warning and can be loaded anyway as unsigned by an explicit choice. Set by the
+     * launcher's Settings page (or by hand); a missing key reads as false.
+     */
+    boolean block_invalid_signatures,
+    /**
+     * true: the KRL DevTools mod may use {@code api.DevAccess} (Instrumentation, read-only agent arguments). Off by
+     * default; the agent argument {@code devtools=true} turns it on too. Set by the launcher's Settings page or by hand.
+     */
+    boolean devtools
 ) {
     record PreloadMod(
         Path infPath,
@@ -24,7 +35,7 @@ record Config(
     ) {}
 
     static final String JSON_FILE_NAME = "config.json";
-    private static final Config DEFAULT = new Config(new ArrayList<>(), new LinkedHashMap<>(), true, true, false);
+    private static final Config DEFAULT = new Config(new ArrayList<>(), new LinkedHashMap<>(), true, true, false, false, false);
 
     Config {
         trusted_authors = normalizeTrustedAuthors(trusted_authors);
@@ -32,7 +43,7 @@ record Config(
     }
 
     Config() {
-        this(DEFAULT.trusted_authors, DEFAULT.preload_mods, DEFAULT.auto_fix_mod_order, DEFAULT.fix_approval_dialog_cursor, DEFAULT.fix_macos_retina);
+        this(DEFAULT.trusted_authors, DEFAULT.preload_mods, DEFAULT.auto_fix_mod_order, DEFAULT.fix_approval_dialog_cursor, DEFAULT.fix_macos_retina, DEFAULT.block_invalid_signatures, DEFAULT.devtools);
     }
 
     static Path jsonPath() {
@@ -49,7 +60,7 @@ record Config(
             if (Utils.isBlank(json)) {
                 return defaultConfig();
             }
-            Config config = ZBGson.PRETTY.fromJson(json, Config.class);
+            Config config = KrlGson.PRETTY.fromJson(json, Config.class);
             return config != null ? config : defaultConfig();
         } catch (Exception e) {
             Logger.error("Could not load config: " + e);
@@ -61,7 +72,7 @@ record Config(
         try {
             Path path = jsonPath();
             Files.createDirectories(path.getParent());
-            Utils.writeFileAtomic(path, ZBGson.PRETTY.toJson(config != null ? config : defaultConfig()), StandardCharsets.UTF_8);
+            Utils.writeFileAtomic(path, KrlGson.PRETTY.toJson(config != null ? config : defaultConfig()), StandardCharsets.UTF_8);
             Logger.info("KRL ZomBud config written to " + path);
         } catch (Exception e) {
             Logger.error("Could not save config: " + e);
@@ -69,7 +80,7 @@ record Config(
     }
 
     private static Config defaultConfig() {
-        return new Config(DEFAULT.trusted_authors, DEFAULT.preload_mods, DEFAULT.auto_fix_mod_order, DEFAULT.fix_approval_dialog_cursor, DEFAULT.fix_macos_retina);
+        return new Config(DEFAULT.trusted_authors, DEFAULT.preload_mods, DEFAULT.auto_fix_mod_order, DEFAULT.fix_approval_dialog_cursor, DEFAULT.fix_macos_retina, DEFAULT.block_invalid_signatures, DEFAULT.devtools);
     }
 
     boolean trustsAuthor(SteamID64 authorId) {
@@ -96,21 +107,28 @@ record Config(
         if (value == auto_fix_mod_order) {
             return this;
         }
-        return new Config(trusted_authors, preload_mods, value, fix_approval_dialog_cursor, fix_macos_retina);
+        return new Config(trusted_authors, preload_mods, value, fix_approval_dialog_cursor, fix_macos_retina, block_invalid_signatures, devtools);
     }
 
     Config withFixApprovalDialogCursor(boolean value) {
         if (value == fix_approval_dialog_cursor) {
             return this;
         }
-        return new Config(trusted_authors, preload_mods, auto_fix_mod_order, value, fix_macos_retina);
+        return new Config(trusted_authors, preload_mods, auto_fix_mod_order, value, fix_macos_retina, block_invalid_signatures, devtools);
     }
 
     Config withFixMacOSRetina(boolean value) {
         if (value == fix_macos_retina) {
             return this;
         }
-        return new Config(trusted_authors, preload_mods, auto_fix_mod_order, fix_approval_dialog_cursor, value);
+        return new Config(trusted_authors, preload_mods, auto_fix_mod_order, fix_approval_dialog_cursor, value, block_invalid_signatures, devtools);
+    }
+
+    Config withBlockInvalidSignatures(boolean value) {
+        if (value == block_invalid_signatures) {
+            return this;
+        }
+        return new Config(trusted_authors, preload_mods, auto_fix_mod_order, fix_approval_dialog_cursor, fix_macos_retina, value, devtools);
     }
 
     private Config withTrustedAuthor(SteamID64 authorId, boolean trusted) {
@@ -127,7 +145,7 @@ record Config(
     }
 
     private Config withTrustedAuthors(List<SteamID64> trustedAuthors) {
-        return new Config(trustedAuthors, preload_mods, auto_fix_mod_order, fix_approval_dialog_cursor, fix_macos_retina);
+        return new Config(trustedAuthors, preload_mods, auto_fix_mod_order, fix_approval_dialog_cursor, fix_macos_retina, block_invalid_signatures, devtools);
     }
 
     private Config withPreloadMod(String id, PreloadMod mod, boolean enabled) {
@@ -144,7 +162,7 @@ record Config(
     }
 
     private Config withPreloadMods(Map<String, PreloadMod> preloadMods) {
-        return new Config(trusted_authors, preloadMods, auto_fix_mod_order, fix_approval_dialog_cursor, fix_macos_retina);
+        return new Config(trusted_authors, preloadMods, auto_fix_mod_order, fix_approval_dialog_cursor, fix_macos_retina, block_invalid_signatures, devtools);
     }
 
     private static List<SteamID64> normalizeTrustedAuthors(List<SteamID64> input) {

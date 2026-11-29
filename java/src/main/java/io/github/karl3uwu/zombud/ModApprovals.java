@@ -2,6 +2,7 @@ package io.github.karl3uwu.zombud;
 
 import static io.github.karl3uwu.zombud.ModFlags.MF_PERSIST;
 import static io.github.karl3uwu.zombud.ModFlags.MF_PRELOAD;
+import static io.github.karl3uwu.zombud.ModFlags.MF_SIGNED;
 import static io.github.karl3uwu.zombud.ModFlags.MF_TRUST_AUTHOR;
 import static io.github.karl3uwu.zombud.ModFlags.MF_VALID;
 
@@ -81,15 +82,95 @@ final class ModApprovals {
         return new ZBSContext(SteamWorkshop.fetchItemDetails(ids), KnownAuthors.loadAuthors());
     }
 
+    /**
+     * Signature check for one jar. With {@code policy=allow-all} the check still runs, but only a genuinely invalid
+     * signature is reported (everything else, including a missing .zbs with {@code allow_unsigned_mods=false} and
+     * an unverifiable one, reads as {@link ZBSVerifier.CheckResult#DISABLED}): an invalid signature is never
+     * auto-allowed, not even by allow-all.
+     */
     static ZBSVerifier.CheckResult zbsCheck(Path jarPath, String hash, WorkshopItemID workshopItemId, ZBSContext ctx) {
-        if (!zbsSignatureChecksEnabled() || jarPath == null || hash == null) {
+        if (jarPath == null || hash == null) {
             return ZBSVerifier.CheckResult.DISABLED;
         }
-        return ZBSVerifier.check(jarPath, hash, workshopItemId, workshopItemId != null,
-            LoaderContext.current().allowUnsignedMods, ctx.workshopDetailsById(), ctx.knownAuthorsBySteamId());
+        boolean allowAll = !zbsSignatureChecksEnabled();
+        ZBSVerifier.CheckResult r = ZBSVerifier.check(jarPath, hash, workshopItemId, workshopItemId != null,
+            allowAll || LoaderContext.current().allowUnsignedMods, ctx.workshopDetailsById(), ctx.knownAuthorsBySteamId());
+        if (allowAll && !zbsInvalidSignature(r)) {
+            return ZBSVerifier.CheckResult.DISABLED;
+        }
+        return r;
     }
 
+    /**
+     * Loads only what signature checks need: skips the Steam ban/creator fetch when policy is {@code allow-all}
+     * (ZBS checks are disabled then, so the result would be unused). For callers that ignore ban status
+     * (preload, session mode). {@link #loadZBSContext} still fetches, since mod-list loading skips banned mods.
+     */
+    static ZBSContext loadZBSContextForSignatures(Iterable<WorkshopItemID> workshopIds) {
+        if (!zbsSignatureChecksEnabled()) {
+            // allow-all only looks for invalid signatures; the bundled registry keeps registry authors from being
+            // checked against their Steam profile (which may carry no key) and so wrongly reading as invalid.
+            return new ZBSContext(Map.of(), KnownAuthors.loadAuthors());
+        }
+        return loadZBSContext(workshopIds);
+    }
+
+    /**
+     * True for a genuinely invalid {@code .zbs} signature: the jar is signed but the signature does not verify
+     * (changed jar, wrong key, signer is not the Workshop uploader, malformed file, profile without a key). False
+     * for valid, unsigned and only-temporarily-unverifiable signatures and for {@code allow_unsigned_mods=false}
+     * blocks of unsigned jars.
+     */
+    static boolean zbsInvalidSignature(ZBSVerifier.CheckResult r) {
+        return r != null && r != ZBSVerifier.CheckResult.DISABLED
+            && r.flags().has(MF_SIGNED) && !r.flags().has(MF_VALID) && !r.unverifiedTransient();
+    }
+
+    /** What a jar's signature state allows, before any stored or session decision is looked at. */
+    enum SignatureGate {
+        /** No signature problem that changes the normal approval rules. */
+        NORMAL,
+        /** Never loads (invalid signature with block_invalid_signatures=true, or a missing .zbs not allowed). */
+        BLOCKED,
+        /**
+         * Invalid signature, block_invalid_signatures=false: loads only after an explicit "load anyway as unsigned"
+         * choice for its exact SHA-256. No trusted-author shortcut, no plain saved approval, no allow-all.
+         */
+        INVALID_NEEDS_EXPLICIT
+    }
+
+    static SignatureGate signatureGate(ZBSVerifier.CheckResult r, boolean blockInvalidSignatures) {
+        if (zbsInvalidSignature(r)) {
+            return blockInvalidSignatures ? SignatureGate.BLOCKED : SignatureGate.INVALID_NEEDS_EXPLICIT;
+        }
+        return zbsBlocked(r) ? SignatureGate.BLOCKED : SignatureGate.NORMAL;
+    }
+
+    static SignatureGate signatureGate(ZBSVerifier.CheckResult r) {
+        return signatureGate(r, LoaderContext.current().blockInvalidSignatures);
+    }
+
+    /**
+     * True when the signature state is a failure: a real invalid signature, or a missing one with
+     * {@code allow_unsigned_mods=false}. Whether an invalid signature blocks outright or can be overridden with
+     * "load anyway as unsigned" is decided by {@link #signatureGate}; loading paths use that. A signature that
+     * could not be checked because of a
+     * temporary network problem (offline, timeout, Steam HTTP 429) does not: the jar is not marked valid, so it
+     * gets no trusted-author shortcut, and the normal approval rules decide (a saved approval for the exact SHA-256
+     * still applies, unknown jars are still asked about).
+     */
     static boolean zbsBlocked(ZBSVerifier.CheckResult r) {
+        if (r == ZBSVerifier.CheckResult.DISABLED || r.flags().has(MF_VALID)) {
+            return false;
+        }
+        return !r.unverifiedTransient();
+    }
+
+    /**
+     * Strict variant for paths that load a jar without consulting stored approvals afterwards (preload): a
+     * signature that could not be verified blocks there too.
+     */
+    static boolean zbsBlockedStrict(ZBSVerifier.CheckResult r) {
         return r != ZBSVerifier.CheckResult.DISABLED && !r.flags().has(MF_VALID);
     }
 
@@ -142,10 +223,28 @@ final class ModApprovals {
         return disk.get(sha256);
     }
 
+    /**
+     * The decision that applies to a jar given its signature gate. For an invalid signature that may be overridden,
+     * only a denial or an explicit "load anyway as unsigned" allow counts: a plain allow of the same hash (made
+     * before the signature was known to be invalid, or by the launcher, which cannot check signatures) reads as
+     * no decision, so the user is asked again.
+     */
+    static Boolean effectiveDecision(JarDecisionTable table, String sha256, SignatureGate gate) {
+        Boolean d = lookupJarDecision(table, sha256);
+        if (gate == SignatureGate.INVALID_NEEDS_EXPLICIT && Boolean.TRUE.equals(d) && !table.isLoadAsUnsigned(sha256)) {
+            return null;
+        }
+        return d;
+    }
+
     static void applySessionDecisions(JarDecisionTable approvals) {
         JarDecisionTable session = LoaderContext.current().sessionJarDecisions;
         for (String hash : session.hashes()) {
-            approvals.put(hash, session.get(hash));
+            if (session.isLoadAsUnsigned(hash)) {
+                approvals.putLoadAsUnsigned(hash);
+            } else {
+                approvals.put(hash, session.get(hash));
+            }
         }
     }
 
@@ -153,7 +252,11 @@ final class ModApprovals {
         JarDecisionTable table = new JarDecisionTable();
         for (ModApprovalsStore.ModEntry entry : mods) {
             if (entry.jarHash != null) {
-                table.put(entry.jarHash, entry.decision);
+                if (entry.isLoadAsUnsigned()) {
+                    table.putLoadAsUnsigned(entry.jarHash);
+                } else {
+                    table.put(entry.jarHash, entry.decision);
+                }
             }
         }
         return table;
@@ -162,7 +265,7 @@ final class ModApprovals {
     static boolean isDecisionStored(String jarHash, Boolean decision) {
         if (jarHash == null || decision == null) return false;
         for (ModApprovalsStore.ModEntry entry : LoaderContext.current().storedEntries) {
-            if (jarHash.equals(entry.jarHash) && entry.decision == decision) {
+            if (jarHash.equalsIgnoreCase(entry.jarHash) && decision.equals(entry.decision)) {
                 return true;
             }
         }
@@ -174,46 +277,90 @@ final class ModApprovals {
         if (entries == null) return copy;
         for (ModApprovalsStore.ModEntry entry : entries) {
             if (entry == null) continue;
-            copy.add(new ModApprovalsStore.ModEntry(
+            ModApprovalsStore.ModEntry c = new ModApprovalsStore.ModEntry(
                 entry.id,
                 entry.workshopId,
                 entry.jarHash,
                 entry.decision,
                 entry.time,
                 entry.authorId
-            ));
+            );
+            c.loadAsUnsigned = entry.loadAsUnsigned;
+            copy.add(c);
         }
         return copy;
     }
 
     /** Adds or updates a decision in the stored entries (for persistence), matched by jar hash. */
     static void storeDecision(String jarHash, boolean allow, String modId, WorkshopItemID workshopId, SteamID64 authorId) {
+        storeDecision(jarHash, allow, modId, workshopId, authorId, false);
+    }
+
+    /**
+     * As above; {@code loadAsUnsigned} marks an allow as the explicit "load anyway as unsigned" choice for a jar
+     * with an invalid signature (stored as {@code "load_as_unsigned": true}). A normal decision clears the mark.
+     */
+    static void storeDecision(String jarHash, boolean allow, String modId, WorkshopItemID workshopId, SteamID64 authorId,
+                              boolean loadAsUnsigned) {
         if (jarHash == null) return;
         LoaderContext lc = LoaderContext.current();
+        Boolean mark = allow && loadAsUnsigned ? Boolean.TRUE : null;
+        String time = io.github.karl3uwu.zombud.core.Approvals.now();
+        // the last entry for the hash is the one that decides (core Approvals); hashes compare case-insensitively
+        ModApprovalsStore.ModEntry last = null;
         for (ModApprovalsStore.ModEntry e : lc.storedEntries) {
-            if (jarHash.equals(e.jarHash)) {
-                e.decision = allow;
-                if (!Utils.isBlank(modId)) e.id = modId;
-                if (workshopId != null) e.workshopId = workshopId;
-                if (authorId != null) e.authorId = authorId;
-                lc.modApprovalsDirty = true;
-                return;
-            }
+            if (jarHash.equalsIgnoreCase(e.jarHash)) last = e;
         }
-        lc.storedEntries.add(new ModApprovalsStore.ModEntry(
+        if (last != null) {
+            last.decision = allow;
+            last.loadAsUnsigned = mark;
+            last.time = time;
+            if (!Utils.isBlank(modId)) last.id = modId;
+            if (workshopId != null) last.workshopId = workshopId;
+            if (authorId != null) last.authorId = authorId;
+            lc.modApprovalsDirty = true;
+            return;
+        }
+        ModApprovalsStore.ModEntry added = new ModApprovalsStore.ModEntry(
             modId != null ? modId : "",
             workshopId,
             jarHash,
             allow,
-            null,
+            time,
             authorId
-        ));
+        );
+        added.loadAsUnsigned = mark;
+        lc.storedEntries.add(added);
         lc.modApprovalsDirty = true;
     }
 
     static boolean isJarAllowedByPolicy(String modId, JavaModInfo jModInfo, JarDecisionTable disk, String hash) {
+        return isJarAllowedByPolicy(modId, jModInfo, disk, hash, SignatureGate.NORMAL);
+    }
+
+    /**
+     * Final allow/deny for a jar. A {@link SignatureGate#BLOCKED} jar never loads. An
+     * {@link SignatureGate#INVALID_NEEDS_EXPLICIT} jar loads only with an explicit "load anyway as unsigned" allow
+     * for its hash, under every policy (allow-all does not auto-allow it, deny-new keeps it blocked).
+     */
+    static boolean isJarAllowedByPolicy(String modId, JavaModInfo jModInfo, JarDecisionTable disk, String hash,
+                                        SignatureGate gate) {
         Path jarPath = jModInfo != null ? jModInfo.jarPath() : null;
         if (hash == null) return false;
+        if (gate == SignatureGate.BLOCKED) {
+            Logger.warn("Blocking Java mod because of its signature: " + modId + " (" + jarPath + ")");
+            return false;
+        }
+        if (gate == SignatureGate.INVALID_NEEDS_EXPLICIT) {
+            if (disk.isLoadAsUnsigned(hash)) {
+                Logger.warn("Loading Java mod with an INVALID signature as unsigned, because you chose \"Load anyway"
+                    + " as unsigned\" for this exact jar: " + modId + " (" + jarPath + ", sha256 " + hash + ")");
+                return true;
+            }
+            Logger.warn("Blocking Java mod with an invalid signature (not approved to load anyway as unsigned): "
+                + modId + " (" + jarPath + ")");
+            return false;
+        }
 
         String policy = getPolicy();
         Boolean decision = lookupJarDecision(disk, hash);
@@ -239,11 +386,38 @@ final class ModApprovals {
     }
 
     static void applyBatchApprovalLines(List<JarBatchApprovalProtocol.Entry> entries, JarDecisionTable disk) {
+        applyBatchApprovalLines(entries, disk, Set.of());
+    }
+
+    /**
+     * Applies the decisions a frontend returned. {@code invalidSignatureHashes} are the hashes the loader itself
+     * found to have an invalid signature (so a frontend response cannot hide that): for them, an allow is stored as
+     * an explicit "load anyway as unsigned" choice, and trusting the author and preload registration are ignored.
+     */
+    static void applyBatchApprovalLines(List<JarBatchApprovalProtocol.Entry> entries, JarDecisionTable disk,
+                                        Set<String> invalidSignatureHashes) {
         if (entries == null) return;
         JarDecisionTable session = LoaderContext.current().sessionJarDecisions;
         for (JarBatchApprovalProtocol.Entry entry : entries) {
             if (entry == null || entry.decision == null || Utils.isBlank(entry.sha256)) continue;
             boolean allow = entry.decision;
+            boolean invalidSig = entry.zbs.invalid()
+                || (invalidSignatureHashes != null && invalidSignatureHashes.contains(entry.sha256));
+            if (invalidSig) {
+                if (allow) {
+                    disk.putLoadAsUnsigned(entry.sha256);
+                    session.putLoadAsUnsigned(entry.sha256);
+                    Logger.warn("User chose \"Load anyway as unsigned\" for " + entry.modId + " (invalid signature, sha256 "
+                        + entry.sha256 + ")");
+                } else {
+                    disk.put(entry.sha256, false);
+                    session.put(entry.sha256, false);
+                }
+                if (entry.flags.has(MF_PERSIST)) {
+                    storeDecision(entry.sha256, allow, entry.modId, entry.workshopItemId, null, allow);
+                }
+                continue; // never trust the author or register a preload for an invalid signature
+            }
             disk.put(entry.sha256, allow);
             session.put(entry.sha256, allow);
             if (entry.flags.has(MF_PERSIST)) {

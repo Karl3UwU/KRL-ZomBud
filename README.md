@@ -62,7 +62,7 @@ Previously, Java mods for Project Zomboid required bundling `.class` files and m
 |----------|-------------|
 | [Installation Guide](doc/Installation.md) | End-user installation, security, and policy configuration |
 | [Uninstall Guide](doc/Uninstall.md) | Removing ZombieBuddy and optional config data |
-| [Command-Line Parameters](doc/CommandLine.md) | All agent parameters: verbosity, policy, experimental, etc. |
+| [Command-Line Parameters](doc/CommandLine.md) | All agent parameters: verbosity, policy, devtools, etc. |
 | [Modding Guide](doc/ModdingGuide.md) | Creating patches, Lua exposure, mod signing, examples |
 | [Migrating from ZombieBuddy](doc/MigratingFromZombieBuddy.md) | Package, `mod.info`, manifest and Lua renames for mods built for ZombieBuddy |
 | [Mod Signing](doc/ModSigning.md) | What signatures prove, what they do not prove, and how author trust works |

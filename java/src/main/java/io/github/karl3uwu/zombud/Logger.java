@@ -4,10 +4,10 @@ import io.github.karl3uwu.zombud.api.LuaJSON;
 import java.io.PrintStream;
 import java.lang.reflect.Array;
 import java.util.Arrays;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -35,17 +35,19 @@ public class Logger {
 
     public static final Instance DEFAULT = new Instance(DEFAULT_LEVEL, DEFAULT_MAX_LINE_LEN);
 
+    /**
+     * The level from {@code KRL_VERBOSITY}, or null when it is unset or invalid. The single place that reads the
+     * variable: parsed once, when this class initializes (which also applies it, so it covers logging before
+     * premain reads its arguments); {@link Agent#premain} then uses it to override the {@code verbosity} argument.
+     */
+    private static final Integer ENV_LEVEL;
+
     // should be after DEFAULT declaration bc static fields and static {} blocks execute strictly in source order.
     static {
-        String envVerbosity = envVerbosity();
-        if (!Utils.isBlank(envVerbosity)) {
-            try {
-                var verbosityInt = Integer.parseInt(envVerbosity);
-                Logger.setLevel(verbosityInt);
-                Logger.info("set Logger verbosity to " + verbosityInt + " from " + ModIdentity.ENV_VERBOSITY + " environment variable");
-            } catch (NumberFormatException e) {
-                Logger.error("invalid " + ModIdentity.ENV_VERBOSITY + " value: " + envVerbosity);
-            }
+        ENV_LEVEL = parseEnvVerbosity(envVerbosity());
+        if (ENV_LEVEL != null) {
+            Logger.setLevel(ENV_LEVEL);
+            Logger.info("set Logger verbosity to " + ENV_LEVEL + " from " + ModIdentity.ENV_VERBOSITY + " environment variable");
         }
     }
 
@@ -58,14 +60,29 @@ public class Logger {
         return value;
     }
 
+    private static Integer parseEnvVerbosity(String value) {
+        if (Utils.isBlank(value)) return null;
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            Logger.error("invalid " + ModIdentity.ENV_VERBOSITY + " value: " + value);
+            return null;
+        }
+    }
+
+    /** The level set by {@code KRL_VERBOSITY}, or null when it is unset or invalid (see {@link #ENV_LEVEL}). */
+    static Integer envLevel() {
+        return ENV_LEVEL;
+    }
+
     public static class Instance {
         private final String[] m_tags;
         private final String m_tagStr; // preformatted tag string for efficiency
-        private final HashSet<String> m_dedup = new HashSet<>(); // for once logging
+        private final Set<String> m_dedup = ConcurrentHashMap.newKeySet(); // for once logging
+        private final int m_maxLineLen;
 
         // mutable
         private int m_level;
-        private int m_maxLineLen;
 
         Instance(int level, int maxLineLen, String... tags) {
             m_level      = level;
@@ -75,7 +92,6 @@ public class Logger {
         }
 
         public void setLevel(int level)  { this.m_level = level; }
-        public void setMaxLineLen(int l) { this.m_maxLineLen = l; }
 
         public Instance withTag(String tag) { return withTag(tag, m_level); }
 
@@ -151,7 +167,7 @@ public class Logger {
         }
     }
 
-    private static final Map<String, Instance> _instances = new HashMap<>();
+    private static final Map<String, Instance> _instances = new ConcurrentHashMap<>();
     public static Instance get(String tag) { return get(tag, DEFAULT_LEVEL); }
     public static Instance get(String tag, int level) {
         if (tag == null) return DEFAULT;
@@ -270,7 +286,7 @@ public class Logger {
         return sb.toString();
     }
 
-    private static final HashMap<Class<?>, Function<Object, String>> _formatters = new HashMap<>();
+    private static final Map<Class<?>, Function<Object, String>> _formatters = new ConcurrentHashMap<>();
     public static void addFormatter(Class<?> cls, Function<Object, String> formatter) {
         _formatters.put(cls, formatter);
     }

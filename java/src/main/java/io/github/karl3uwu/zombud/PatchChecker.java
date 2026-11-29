@@ -55,7 +55,11 @@ final class PatchChecker {
         /** Session mode: the jar's .zbs signature check failed. */
         SIGNATURE_BLOCKED(true),
         /** Error reported by the agent while transforming the class (after the checks passed). */
-        TRANSFORM_ERROR(true);
+        TRANSFORM_ERROR(true),
+        /** The mod's jar could not be loaded (transform, package or hash check failed); its Java side is off. */
+        LOAD_FAILED(true),
+        /** The patch targets one of KRL ZomBud's own classes, which are never patched. */
+        SELF_TARGET(true);
 
         final boolean failure;
 
@@ -177,7 +181,7 @@ final class PatchChecker {
     private static void checkAdvice(Class<?> patchClass, Patch ann, TypeDescription target,
             MethodList<MethodDescription.InDefinedShape> candidates, ClassFileLocator locator, TypePool pool,
             List<Problem> problems) {
-        var matcher = PatchEngine.buildAdviceMethodMatcher(ann.methodName(), ann.strictMatch(), patchClass, null);
+        var matcher = PatchEngine.buildAdviceMethodMatcher(ann.methodName(), ann.strictMatch(), PatchEngine.describePatch(patchClass, locator));
         MethodList<MethodDescription.InDefinedShape> matched = candidates.filter(matcher);
         if (matched.isEmpty()) {
             problems.add(new Problem(Kind.ADVICE_BIND, "the advice parameters fit none of " + descriptors(candidates)

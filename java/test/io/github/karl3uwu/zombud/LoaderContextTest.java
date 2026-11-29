@@ -5,6 +5,7 @@ import static org.mockito.Mockito.mock;
 
 import java.lang.instrument.Instrumentation;
 import java.nio.file.Path;
+import java.util.Map;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -41,7 +42,29 @@ class LoaderContextTest {
         assertSame(started, LoaderContext.current());
         assertSame(inst, Loader.getInstrumentation());
         assertTrue(started.arguments.isEmpty(), "a started context begins with no arguments");
-        assertSame(started.arguments, Agent.arguments());
+        started.arguments.put("verbosity", "1");
+        assertEquals(Map.of("verbosity", "1"), Agent.arguments());
+    }
+
+    @Test
+    void agentArguments_areReadOnly() {
+        LoaderContext lc = LoaderContext.start(null);
+        lc.arguments.put("config_dir", "/somewhere");
+        Map<String, String> view = Agent.arguments();
+        assertThrows(UnsupportedOperationException.class, () -> view.put("config_dir", "/elsewhere"));
+        assertThrows(UnsupportedOperationException.class, () -> view.remove("config_dir"));
+        assertThrows(UnsupportedOperationException.class, view::clear);
+        assertEquals("/somewhere", lc.arguments.get("config_dir"));
+    }
+
+    @Test
+    void loaderInternals_areNotPublic() throws Exception {
+        // mods (other packages) must not reach these with a plain call; DevAccess is the one way in
+        assertFalse(java.lang.reflect.Modifier.isPublic(Loader.class.getDeclaredMethod("getInstrumentation").getModifiers()));
+        assertFalse(java.lang.reflect.Modifier.isPublic(LoaderContext.class.getDeclaredMethod("instrumentation").getModifiers()));
+        assertFalse(java.lang.reflect.Modifier.isPublic(LoaderContext.class.getDeclaredMethod("argument", String.class).getModifiers()));
+        assertFalse(java.lang.reflect.Modifier.isPublic(Agent.class.getDeclaredMethod("arguments").getModifiers()));
+        assertFalse(java.lang.reflect.Modifier.isPublic(Agent.class.getDeclaredMethod("getArgInt", String.class, int.class).getModifiers()));
     }
 
     @Test
@@ -55,22 +78,22 @@ class LoaderContextTest {
 
     @Test
     void policyIsWriteOncePerContext() {
-        Loader.setPolicy("deny-new");
-        assertEquals("deny-new", Loader.getPolicy());
+        ModApprovals.setPolicy("deny-new");
+        assertEquals("deny-new", ModApprovals.getPolicy());
 
-        Loader.setPolicy("allow-all");
-        assertEquals("deny-new", Loader.getPolicy(), "a locked policy can't be changed");
+        ModApprovals.setPolicy("allow-all");
+        assertEquals("deny-new", ModApprovals.getPolicy(), "a locked policy can't be changed");
 
         LoaderContext.start(null);
-        assertEquals("prompt", Loader.getPolicy(), "a new context starts unlocked");
-        Loader.setPolicy("allow-all");
-        assertEquals("allow-all", Loader.getPolicy());
+        assertEquals("prompt", ModApprovals.getPolicy(), "a new context starts unlocked");
+        ModApprovals.setPolicy("allow-all");
+        assertEquals("allow-all", ModApprovals.getPolicy());
     }
 
     @Test
     void invalidPolicyDoesNotLock() {
-        Loader.setPolicy("bogus");
-        assertEquals("prompt", Loader.getPolicy());
+        ModApprovals.setPolicy("bogus");
+        assertEquals("prompt", ModApprovals.getPolicy());
         assertFalse(LoaderContext.current().jarPolicyLocked);
     }
 

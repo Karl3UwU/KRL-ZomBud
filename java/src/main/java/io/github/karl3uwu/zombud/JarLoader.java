@@ -30,7 +30,6 @@ final class JarLoader {
     private JarLoader() {}
 
     static final String BUNDLED_PATCHES_JAR = "patches.jar";
-    static final String BUNDLED_EXPERIMENTAL_JAR = "experimental.jar";
 
     private static Path embeddedJarKey(String resourceName) {
         return Path.of(resourceName);
@@ -123,7 +122,7 @@ final class JarLoader {
                         ? Pipeline.transformPatchJar(jarBytes, packageName)
                         : Pipeline.transformPatchJar(cacheKey, packageName);
                 modLoader = shouldMergePatchJar(cacheKey, jarBytes)
-                        ? ModJarInjector.injectMerged(transformed)
+                        ? ModJarInjector.injectMerged(transformed, cacheKey)
                         : ModJarInjector.inject(transformed);
                 lc.modLoaders.put(cacheKey, modLoader);
                 lc.transformedJars.put(cacheKey, transformed);
@@ -135,11 +134,6 @@ final class JarLoader {
         }
 
         return applyPatchesFromPackage(packageName, cacheKey, phase);
-    }
-
-    /** Transform {@code jarPath} and define its classes on a mod {@link ClassLoader}. Cached per canonical jar path. */
-    static boolean transformAndLoadJar(Path jarPath, String packageName, Loader.Phase phase) {
-        return transformAndLoadJar(jarPath, packageName, phase, null);
     }
 
     private static boolean shouldMergePatchJar(Path cacheKey, byte[] jarBytes) {
@@ -194,7 +188,7 @@ final class JarLoader {
             if (!phases.add(phase)) {
                 final String pkgStr = lc.maxPkgLen > 0 ? String.format("%-" + lc.maxPkgLen + "s", packageName) : packageName;
                 Logger.debug("package " + pkgStr + " phase " + phase + " already applied, skipping.");
-                return false;
+                return true; // already loaded in this phase: not a failure
             }
         }
         boolean firstPhase = phases.size() == 1;
@@ -368,15 +362,51 @@ final class JarLoader {
             prev != null ? prev.decision() : null));
     }
 
-    private static Class<?> loadMainClass(String mainClassName, ClassLoader modLoader) {
-        if (modLoader != null) {
-            try {
-                return modLoader.loadClass(mainClassName);
-            } catch (ClassNotFoundException e) {
-                return null;
-            }
+    /**
+     * {@link #loadJar} for a mod jar whose load status the caller already recorded: when the load fails for any
+     * reason other than a failed patch check (that path marks the jar itself), the status becomes
+     * {@link Loader#STATUS_LOAD_FAILED} and the report gets an entry.
+     *
+     * @return true when the jar is loaded and its Java side is on
+     */
+    static boolean loadModJar(Path canonicalJar, String packageName, String approvedHash, Loader.Phase phase,
+                              String modId) {
+        LoaderContext lc = LoaderContext.current();
+        boolean ok = loadJar(canonicalJar, packageName, approvedHash, phase);
+        if (lc.disabledJars.contains(canonicalJar)) {
+            return false; // PatchChecker turned it off; status and report are already set
         }
-        return Reflect.on(mainClassName).getType();
+        if (!ok) {
+            markLoadFailed(lc, canonicalJar, modId, phase);
+        }
+        return ok;
+    }
+
+    /** Marks the jar's load status as failed to load and records it in the report (its Java side is off). */
+    static void markLoadFailed(LoaderContext lc, Path jarPath, String modId, Loader.Phase phase) {
+        Loader.JavaModLoadState prev = lc.jarLoadStatus.get(jarPath);
+        String id = prev != null ? prev.id() : modId;
+        ModFlags flags = (prev != null ? prev.flags() : ModFlags.EMPTY).without(ModFlags.MF_ACTIVE);
+        lc.jarLoadStatus.put(jarPath, new Loader.JavaModLoadState(
+            id,
+            jarPath,
+            flags,
+            Loader.STATUS_LOAD_FAILED,
+            prev != null ? prev.sha256() : null,
+            prev != null ? prev.decision() : null));
+        String msg = "the jar could not be loaded (" + phase + "); see the log for the cause";
+        Logger.error("Java side of " + id + " is turned off: " + msg);
+        lc.patchReport.add(new PatchReport.Entry(id, jarPath.toString(), "", "", "", "",
+            PatchChecker.Kind.LOAD_FAILED, msg, false, PatchReport.Action.MOD_DISABLED));
+    }
+
+    /** {@code modLoader} is never null here: {@link #applyPatchesFromPackage} returns early without one. */
+    private static Class<?> loadMainClass(String mainClassName, ClassLoader modLoader) {
+        try {
+            return modLoader.loadClass(mainClassName);
+        } catch (ClassNotFoundException e) {
+            return null;
+        }
     }
 
     static void tryCallMain(Class<?> cls, Loader.Phase phase) {

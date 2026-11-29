@@ -207,10 +207,6 @@ public class JarContext implements Closeable {
         });
     }
 
-    public ShadowContext shadowContext(String targetBinaryName) {
-        return m_shadowContexts.get(targetBinaryName);
-    }
-
     public Map<String, ShadowContext> shadowContexts() {
         return m_shadowContexts.isEmpty() ? Map.of() : Map.copyOf(m_shadowContexts);
     }

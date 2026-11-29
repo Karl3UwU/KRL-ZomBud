@@ -17,7 +17,7 @@ class ModApprovalsStoreTest {
     @Test
     void parseFixture_loadsAllFields() throws IOException {
         String json = loadFixture("mod_approvals_sample.json");
-        ModApprovalsStore.FileData data = ZBGson.PRETTY.fromJson(json, ModApprovalsStore.FileData.class);
+        ModApprovalsStore.FileData data = ModApprovalsStore.parse(null, json);
 
         assertEquals(2, data.formatVersion);
         assertEquals(3, data.mods.size());
@@ -45,7 +45,7 @@ class ModApprovalsStoreTest {
     }
 
     @Test
-    void roundTrip_preservesData() {
+    void roundTrip_preservesData() throws IOException {
         ModApprovalsStore.FileData original = new ModApprovalsStore.FileData();
 
         ModApprovalsStore.ModEntry mod = new ModApprovalsStore.ModEntry(
@@ -58,8 +58,8 @@ class ModApprovalsStoreTest {
         );
         original.mods.add(mod);
 
-        String json = ZBGson.PRETTY.toJson(original);
-        ModApprovalsStore.FileData parsed = ZBGson.PRETTY.fromJson(json, ModApprovalsStore.FileData.class);
+        String json = ModApprovalsStore.toJson(original);
+        ModApprovalsStore.FileData parsed = ModApprovalsStore.parse(null, json);
 
         assertEquals(original.formatVersion, parsed.formatVersion);
         assertEquals(original.mods.size(), parsed.mods.size());
@@ -74,7 +74,7 @@ class ModApprovalsStoreTest {
     }
 
     @Test
-    void serialize_writesNumbersNotStrings() {
+    void serialize_writesNumbersNotStrings() throws IOException {
         ModApprovalsStore.FileData data = new ModApprovalsStore.FileData();
         data.mods.add(new ModApprovalsStore.ModEntry(
             "NumericTest",
@@ -85,7 +85,7 @@ class ModApprovalsStoreTest {
             new SteamID64(76561198000000000L)
         ));
 
-        String json = ZBGson.PRETTY.toJson(data);
+        String json = ModApprovalsStore.toJson(data);
 
         // workshop_id should be a number, not a quoted string
         assertTrue(json.contains("\"workshop_id\": 1234567890"),
@@ -99,7 +99,7 @@ class ModApprovalsStoreTest {
     }
 
     @Test
-    void nullFields_handledGracefully() {
+    void nullFields_handledGracefully() throws IOException {
         ModApprovalsStore.FileData data = new ModApprovalsStore.FileData();
         data.mods.add(new ModApprovalsStore.ModEntry(
             "NullFieldsMod",
@@ -110,8 +110,8 @@ class ModApprovalsStoreTest {
             null   // no author_id
         ));
 
-        String json = ZBGson.PRETTY.toJson(data);
-        ModApprovalsStore.FileData parsed = ZBGson.PRETTY.fromJson(json, ModApprovalsStore.FileData.class);
+        String json = ModApprovalsStore.toJson(data);
+        ModApprovalsStore.FileData parsed = ModApprovalsStore.parse(null, json);
 
         assertEquals(1, parsed.mods.size());
         ModApprovalsStore.ModEntry mod = parsed.mods.get(0);

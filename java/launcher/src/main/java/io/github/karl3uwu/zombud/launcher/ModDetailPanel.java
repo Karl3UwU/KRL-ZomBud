@@ -98,7 +98,7 @@ final class ModDetailPanel extends JPanel {
         if (info != null && info.modVersion() != null) line.append(line.isEmpty() ? "" : "   ·   ").append("version ").append(info.modVersion());
         if (info != null && info.category() != null) line.append(line.isEmpty() ? "" : "   ·   ").append(info.category());
         if (!line.isEmpty()) {
-            JLabel sub = new JLabel(line.toString());
+            JLabel sub = Widgets.plain(line.toString());
             sub.setForeground(Theme.MUTED);
             titles.add(Box.createVerticalStrut(2));
             titles.add(sub);
@@ -167,7 +167,8 @@ final class ModDetailPanel extends JPanel {
         row = param(grid, row, "Version", text(info != null && info.modVersion() != null ? info.modVersion() : "not given"));
         row = param(grid, row, "Author", text(info != null && info.author() != null ? info.author() : "not given"));
         if (info != null && info.url() != null) {
-            row = param(grid, row, "Homepage", Widgets.link(info.url(), () -> browse(info.url())));
+            String home = safeLink(info.url());
+            row = param(grid, row, "Homepage", home != null ? Widgets.link(info.url(), () -> browse(home)) : text(info.url()));
         }
         if (mod != null) {
             row = param(grid, row, "Path", withLink(text(mod.dir().toString()), "Show folder", () -> open(mod.dir())));
@@ -214,7 +215,7 @@ final class ModDetailPanel extends JPanel {
             if (m != null && openMod != null) {
                 row.add(Widgets.link(label, () -> openMod.accept(other)));
             } else {
-                JLabel l = new JLabel(label + (m == null ? "   not installed" : ""));
+                JLabel l = Widgets.plain(label + (m == null ? "   not installed" : ""));
                 l.setForeground(m == null && required ? Theme.BLOOD : Theme.MUTED);
                 row.add(l);
             }
@@ -339,7 +340,7 @@ final class ModDetailPanel extends JPanel {
     /** A one-line value; longer than {@code MAX_VALUE} characters it's shortened from the left (full text in the tooltip). */
     private static JLabel text(String s) {
         String shown = s.length() > MAX_VALUE ? "..." + s.substring(s.length() - MAX_VALUE + 3) : s;
-        JLabel l = new JLabel(shown);
+        JLabel l = Widgets.plain(shown);
         l.setForeground(Theme.BONE);
         l.setFont(Theme.font(null, Font.PLAIN, 13f));
         if (!shown.equals(s)) l.setToolTipText(s);
@@ -403,9 +404,32 @@ final class ModDetailPanel extends JPanel {
         return text;
     }
 
-    static void browse(String uri) {
+    private static final Set<String> LINK_SCHEMES = Set.of("http", "https", "steam");
+
+    /**
+     * The link if it's one we open from mod-provided text: an absolute http, https or steam URI with something after
+     * the scheme. Null otherwise (file:, javascript:, ms-settings:, relative or malformed): shown, not clickable.
+     */
+    static String safeLink(String uri) {
+        if (uri == null || uri.isBlank()) return null;
         try {
-            java.awt.Desktop.getDesktop().browse(java.net.URI.create(uri.trim()));
+            java.net.URI u = new java.net.URI(uri.trim());
+            String scheme = u.getScheme();
+            if (scheme == null || !LINK_SCHEMES.contains(scheme.toLowerCase(Locale.ROOT))) return null;
+            String rest = u.getRawSchemeSpecificPart();
+            if (rest == null || rest.isEmpty()) return null;
+            if (!scheme.equalsIgnoreCase("steam") && (u.getHost() == null || u.getHost().isEmpty())) return null;
+            return u.toString();
+        } catch (java.net.URISyntaxException e) {
+            return null;
+        }
+    }
+
+    static void browse(String uri) {
+        String safe = safeLink(uri);
+        if (safe == null) return;
+        try {
+            java.awt.Desktop.getDesktop().browse(java.net.URI.create(safe));
         } catch (Exception ignored) {
             // no browser / Steam: nothing to do
         }
