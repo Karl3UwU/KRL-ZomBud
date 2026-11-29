@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "20261129-010203-1a2b3c4d",
+  "created": "2026-11-29T01:02:03Z",
+  "gameBuild": "unknown",
+  "loaderVersion": "0.1.0-alpha",
+  "intent": { "kind": "new" },
+  "mods": [],
+  "modSource": "game",
+  "safeMode": false,
+  "coreFixes": { "enabled": true },
+  "stageFile": "C:\\Users\\player\\Zomboid\\KRL\\sessions\\20261129-010203-1a2b3c4d.stage",
+  "reportDir": "C:\\Users\\player\\Zomboid\\KRL\\sessions"
+}

@@ -27,7 +27,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: zbNative.dll
-          path: c/windows/zbNative.dll
+          path: |
+            c/windows/zbNative.dll
+            c/windows/KRLLauncher.exe
           if-no-files-found: error
 
   installer:
@@ -80,11 +82,14 @@ jobs:
       - name: Configure the build and provision JDK 25
         working-directory: java
         run: ./gradlew --no-daemon printToolchain
+      - name: Build and test krl-core and the launcher (need no game files)
+        working-directory: java
+        run: ./gradlew --no-daemon :core:test :launcher:test :launcher:jar
       - name: Report what was not checked
         run: |
           {
-            echo "### Java: setup checked, compile and tests not run"
-            echo "Compiling needs projectzomboid.jar, which can't be used in CI. Run locally before merging:"
+            echo "### Java: setup checked, krl-core and launcher tested; agent compile and tests not run"
+            echo "Compiling the agent needs projectzomboid.jar, which can't be used in CI. Run locally before merging:"
             echo '```'
             echo "cd java && ./gradlew shadowJar unitTest test_vanilla test_patched"
             echo '```'

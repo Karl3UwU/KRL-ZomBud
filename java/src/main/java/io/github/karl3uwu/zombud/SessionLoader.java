@@ -48,6 +48,16 @@ public final class SessionLoader {
         return Utils.isBlank(p) ? null : Path.of(p.trim());
     }
 
+    /**
+     * True when the session decides the mod list and the in-game Java loading path is off: a session was requested
+     * and it isn't a {@code modSource=game} session. A session that couldn't be read still counts (fail open
+     * without Java mods, never a prompt).
+     */
+    public static boolean controlsMods() {
+        LoaderContext lc = LoaderContext.current();
+        return lc.sessionRequested && (lc.session == null || !lc.session.usesGameModList());
+    }
+
     public static boolean isSessionMode() {
         return LoaderContext.current().sessionRequested;
     }
@@ -91,16 +101,27 @@ public final class SessionLoader {
         lc.reportDir = Path.of(s.reportDir());
         stage(STAGE_PREMAIN);
         registerQuitStage();
+        SessionLua.register();
+
+        if (s.usesGameModList()) {
+            // Launcher "play modded" before it picks mods: the session only adds stage markers and the report dir.
+            Logger.info("Session mode: modSource=game, the game's own mod list and the usual Java mod loading are used");
+            return false;
+        }
 
         // Game build: read from Core.class bytes without loading it; else check once Core is up.
         lc.premainGameBuild = GameBuild.read(ClassLoader.getSystemClassLoader());
-        if (lc.premainGameBuild != null && !lc.premainGameBuild.equals(s.gameBuild())) {
+        boolean buildKnown = !io.github.karl3uwu.zombud.core.Version.isUnknown(s.gameBuild());
+        if (!buildKnown) {
+            Logger.warn("Session mode: the session doesn't name the game build; it is not checked");
+        }
+        if (buildKnown && lc.premainGameBuild != null && !lc.premainGameBuild.equals(s.gameBuild())) {
             fail(lc, "game build is " + lc.premainGameBuild + " but the session was prepared for " + s.gameBuild(),
                 io.github.karl3uwu.zombud.PatchChecker.Kind.BUILD_MISMATCH);
             lc.session = s; // keep the mod list and Lua info; only Java mods are off
             return true;
         }
-        if (lc.premainGameBuild == null) {
+        if (buildKnown && lc.premainGameBuild == null) {
             Logger.warn("Session mode: could not read the game build at premain; it is checked once the game starts");
             io.github.karl3uwu.zombud.api.Callbacks.onGameInitComplete.register(SessionLoader::lateBuildCheck);
         }
@@ -246,7 +267,7 @@ public final class SessionLoader {
     static List<String> modListFor(List<String> gameList) {
         LoaderContext lc = LoaderContext.current();
         Session s = lc.session;
-        if (s == null || isMultiplayer()) {
+        if (s == null || s.usesGameModList() || isMultiplayer()) {
             return gameList;
         }
         List<String> ids = new ArrayList<>(s.modIds());

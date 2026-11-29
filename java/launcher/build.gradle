@@ -1,0 +1,93 @@
+// KRL launcher: started by KRLLauncher.exe (c/windows/krlLauncher.c) on the game's bundled jre64.
+// Java + Swing with FlatLaf (the look, see Theme.java) plus krl-core, both bundled into the jar, and nothing from the
+// game: it builds and tests without projectzomboid.jar (CI runs `./gradlew :launcher:test`).
+plugins {
+    id 'java'
+}
+
+def DEFAULT_JVM = 25
+
+repositories {
+    mavenCentral()
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of((project.findProperty('javaVersion') ?: DEFAULT_JVM).toInteger())
+    }
+}
+
+dependencies {
+    implementation project(':core')
+    // the launcher's look (Apache-2.0; listed in NOTICE)
+    implementation 'com.formdev:flatlaf:3.8'
+    testImplementation 'org.junit.jupiter:junit-jupiter:6.1.3'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:6.1.3'
+    // test-only: the session file the launcher writes must match schema/session-v1.schema.json
+    testImplementation 'com.networknt:json-schema-validator:1.5.9'
+}
+
+def version = rootProject.file('VERSION').text.trim()
+
+jar {
+    archiveFileName = 'KRLLauncher.jar'
+    // one runnable jar: core's and FlatLaf's classes go inside
+    dependsOn configurations.runtimeClasspath
+    from { configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) } } {
+        exclude 'META-INF/MANIFEST.MF', 'META-INF/*.SF', 'META-INF/*.RSA', 'META-INF/*.DSA', '**/module-info.class'
+        exclude 'META-INF/LICENSE', 'META-INF/LICENSE.txt', 'META-INF/NOTICE', 'META-INF/NOTICE.txt'
+    }
+    // our license, NOTICE (credits FlatLaf) and the full third-party license texts, as in KRLZomBud.jar
+    from(rootProject.file('..')) {
+        include 'LICENSE.txt', 'NOTICE'
+        into 'META-INF'
+    }
+    from(rootProject.file('../third_party/licenses')) {
+        into 'META-INF/third-party-licenses'
+    }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    manifest {
+        attributes(
+            'Main-Class': 'io.github.karl3uwu.zombud.launcher.Main',
+            'Implementation-Version': version,
+            // FlatLaf keeps Java 9+ classes under META-INF/versions/9 (HiDPI images, logging)
+            'Multi-Release': 'true',
+            // FlatLaf loads its native library for the dark Windows title bar (Java 22+ warns otherwise)
+            'Enable-Native-Access': 'ALL-UNNAMED'
+        )
+    }
+}
+
+// Dev tool (UiPreview, in the test sources). Runs headless: nothing appears on the desktop.
+def headlessUi = { JavaExec t ->
+    t.dependsOn 'testClasses'
+    t.classpath = sourceSets.test.runtimeClasspath
+    t.mainClass = 'io.github.karl3uwu.zombud.launcher.UiPreview'
+    t.javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    t.systemProperty 'java.awt.headless', 'true'
+    t.systemProperty 'awt.useSystemAAFontSettings', 'on'
+    t.systemProperty 'swing.aatext', 'true'
+    t.jvmArgs '--enable-native-access=ALL-UNNAMED'
+}
+// Paints the screens to launcher/build/ui-preview/*.png. Real saves and mods (read only):
+//   -PpreviewUserDir=<Zomboid user dir> -PpreviewGameDir=<game install dir>
+tasks.register('uiPreview', JavaExec) {
+    group = 'help'
+    description = 'Paints the launcher screens to build/ui-preview (headless).'
+    headlessUi(it)
+    args 'preview', layout.buildDirectory.dir('ui-preview').get().asFile.absolutePath,
+        (project.findProperty('previewUserDir') ?: ''), (project.findProperty('previewGameDir') ?: '')
+}
+tasks.named('test', Test) {
+    useJUnitPlatform()
+    // UI tests paint off screen and never open a window on the desktop
+    systemProperty 'java.awt.headless', 'true'
+    jvmArgs '--enable-native-access=ALL-UNNAMED'
+    // GameInfoTest reads the real game build when the game is known: -PpzDir / pzDir= in gradle.properties, or PZ_DIR
+    def pz = project.findProperty('pzDir')?.toString()?.trim() ?: System.getenv('PZ_DIR')?.trim()
+    if (pz) environment 'PZ_DIR', pz
+    testLogging {
+        events 'failed'
+        exceptionFormat 'full'
+    }
+}

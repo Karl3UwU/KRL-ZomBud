@@ -12,8 +12,6 @@ import java.util.Collection;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.Supplier;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public final class Utils {
     private Utils() {}
@@ -36,7 +34,6 @@ public final class Utils {
         return internalName.replace('/', '.'); // => "net.bytebuddy.asm.Advice$NoExceptionHandler"
     }
 
-    private static final Pattern PRERELEASE_PATTERN = Pattern.compile("^([a-z]+)(\\d*)");
 
     static <T> T firstNonNull(Supplier<T>... suppliers) {
         for (Supplier<T> s : suppliers) {
@@ -177,62 +174,14 @@ public final class Utils {
         return 0;
     }
 
+    /**
+     * Release-aware comparison (a prerelease sorts before its release; dev < alpha < beta < pre < rc). Shared with
+     * the launcher: {@link io.github.karl3uwu.zombud.core.Version#compare}.
+     */
     public static int compareVersionsForUpdate(String v1, String v2) {
-        if (v1 == null || v1.equals("unknown")) return v2 == null || v2.equals("unknown") ? 0 : -1;
-        if (v2 == null || v2.equals("unknown")) return 1;
-
-        ParsedVersion parsed1 = parseVersion(v1);
-        ParsedVersion parsed2 = parseVersion(v2);
-        int core = compareVersions(parsed1.core, parsed2.core);
-        if (core != 0) return core;
-        return comparePrerelease(parsed1.prerelease, parsed2.prerelease);
+        return io.github.karl3uwu.zombud.core.Version.compare(v1, v2);
     }
 
-    private static ParsedVersion parseVersion(String version) {
-        String[] parts = version.split("-", 2);
-        String prerelease = parts.length > 1 ? parts[1] : "";
-        return new ParsedVersion(parts[0], prerelease);
-    }
-
-    private static int comparePrerelease(String p1, String p2) {
-        boolean release1 = Utils.isBlank(p1);
-        boolean release2 = Utils.isBlank(p2);
-        if (release1 || release2) {
-            if (release1 == release2) return 0;
-            return release1 ? 1 : -1;
-        }
-
-        ParsedPrerelease parsed1 = parsePrerelease(p1);
-        ParsedPrerelease parsed2 = parsePrerelease(p2);
-        if (parsed1.rank != parsed2.rank) {
-            return Integer.compare(parsed1.rank, parsed2.rank);
-        }
-        if (!parsed1.name.equals(parsed2.name)) {
-            return parsed1.name.compareTo(parsed2.name);
-        }
-        return Integer.compare(parsed1.number, parsed2.number);
-    }
-
-    private static ParsedPrerelease parsePrerelease(String prerelease) {
-        String normalized = prerelease.toLowerCase(Locale.ROOT);
-        Matcher m = PRERELEASE_PATTERN.matcher(normalized);
-        if (!m.find()) {
-            return new ParsedPrerelease(normalized, 0, -1);
-        }
-        String name = m.group(1);
-        String number = m.group(2);
-        return new ParsedPrerelease(name, prereleaseRank(name), number.isEmpty() ? -1 : Integer.parseInt(number));
-    }
-
-    private static int prereleaseRank(String name) {
-        if ("alpha".equals(name)) return 1;
-        if ("beta".equals(name)) return 2;
-        return 0;
-    }
-
-    private record ParsedVersion(String core, String prerelease) {}
-
-    private record ParsedPrerelease(String name, int rank, int number) {}
 
     /**
      * Compares two semantic version strings to determine if version1 is newer than version2.

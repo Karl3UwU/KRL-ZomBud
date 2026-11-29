@@ -13,7 +13,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 public class Logger {
-    private static final String ZB                = "[ZB]";
+    private static final String TAG               = "[KRL]";
     private static final int MAX_ARG_LEN          = 128;
     private static final int DEFAULT_MAX_LINE_LEN = 400;
 
@@ -142,7 +142,7 @@ public class Logger {
         final PrintStream priStream = (ch == STDOUT) ? System.out : System.err;
         final PrintStream secStream = (ch == STDOUT) ? _out : _err;
 
-        msg = add_prefix(ZB, msg);
+        msg = add_prefix(TAG, msg);
         msg = add_prefix(prefix, msg);
         try {
             priStream.println(msg);

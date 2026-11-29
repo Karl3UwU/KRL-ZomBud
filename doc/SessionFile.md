@@ -19,21 +19,30 @@ UTF-8 JSON object (a byte-order mark is tolerated). Unknown fields are ignored. 
 | `schema` | `1` | Format version. Any other value: the loader refuses the file (see [Fail open](#fail-open)). |
 | `id` | string | Launcher-chosen id, e.g. a UUID. |
 | `created` | string | RFC 3339 date-time, e.g. `2026-11-28T01:00:00Z`. |
-| `gameBuild` | string | Game build the session was prepared for, as `Core.getGameAndBuildVersion()` reports it, e.g. `42.22.2`. |
+| `gameBuild` | string | Game build the session was prepared for, as `Core.getGameAndBuildVersion()` reports it, e.g. `42.22.2`. `unknown`: not checked. |
 | `loaderVersion` | string | KRL ZomBud version the launcher expects. Informational. |
-| `intent` | object | `kind`: `continue` (needs `save`), `host` (needs `server`), `new`, `join` (needs `address`). Recorded only, see [Intent](#intent). |
+| `intent` | object | `kind`: `continue` (needs `save`, as `Mode/Name`), `host` (needs `server`), `new`, `join` (needs `address`). See [Intent](#intent). |
 | `mods` | array | Mods in load order. Each: `id` (unique; a leading `\` as in mod.info's `require=` is allowed and dropped), `workshopId` (optional integer), `dir` (mod folder for the chosen build: the version folder such as `.../42.13`, else `common`, else the mod folder), `java` (optional array). |
 | `mods[].java[]` | object | `jar` (absolute path), `sha256` (64 hex digits), `pkg` (`javaPkgName` from mod.info). |
 | `safeMode` | boolean | `true`: Lua mods load, Java mods don't, core fixes are off. |
 | `coreFixes` | object | `enabled` (boolean), `overrides` (optional object of fix id → boolean). Read, not used yet (no core fixes exist yet). |
 | `stageFile` | string | File the loader appends stage markers to. |
 | `reportDir` | string | Directory for `patch-report.json`. |
+| `modSource` | string | Optional. `session` (default): `mods` decides. `game`: the game's own mod list, see [Game mod list](#game-mod-list). |
 
 The schema can't express two rules the loader also checks: mod ids are unique, and an `intent` field required by its
 `kind` must not be empty.
 
 A Java jar whose `pkg` is KRL ZomBud's own package (`io.github.karl3uwu.zombud`) or upstream ZombieBuddy's
 (`me.zed_0xff.zombie_buddy`) is never loaded. The CLI leaves such jars out; a launcher should too.
+
+## Game mod list
+
+`"modSource": "game"` (with `"mods": []`) is what the launcher's **Play modded** writes until it can pick mods
+itself ([Launcher.md](Launcher.md)). The agent then reads the file, writes the stage markers and puts its report in
+`reportDir`, but everything else is as without a session: no jars load at premain, the game's own active mod list is
+used, and Java mods load the usual in-game way (approvals included). `gameBuild` isn't checked (the launcher writes
+`unknown` when it doesn't know it). A non-empty `mods` list with `modSource` `game` is invalid.
 
 ## Discovery
 
@@ -92,8 +101,8 @@ Each line is `<ISO-8601 UTC time> <stage>`, appended (the file and its folder ar
 |---|---|---|
 | `premain` | agent | session file read, before any mod loads (once) |
 | `mods-loaded` | `ZomboidFileSystem.loadMods(List)` patch, on exit | the game finished loading the mod list (once) |
-| `main-menu` | Lua `Events.OnMainMenuEnter` → `KRLZomBud.markSessionStage` | each time the main menu opens |
-| `in-game` | Lua `Events.OnGameStart` → `KRLZomBud.markSessionStage` | a game (save) started |
+| `main-menu` | `session.lua` (see [Session script](#session-script)): `Events.OnMainMenuEnter` | each time the main menu opens |
+| `in-game` | `session.lua`: `Events.OnGameStart` | a game (save) started |
 | `quit` | JVM shutdown hook | normal exit, including `System.exit` and Ctrl+C; **not** after a crash or a kill |
 | `error <message>` | agent | see [Fail open](#fail-open) |
 
@@ -101,15 +110,28 @@ A launcher can treat "no `quit` after the process ended" as a crash.
 
 ## Intent
 
-`intent` is recorded and shown to Lua (`KRLZomBud.getSession().intent`), nothing acts on it yet. Loading a save or
-hosting automatically waits for the launcher experiment E5.
+`intent` is shown to Lua (`KRLZomBud.getSession().intent`). When the session decides the mods (`modSource` session):
+
+- `continue`: once the main menu is up (first time only), `session.lua` loads the save with the game's own
+  `MainScreen.continueLatestSave(mode, name)`, `save` split at its first `/`.
+- `join`: nothing in the game; the launcher adds `+connect <address>` to the game's command line.
+- `host`, `new`: recorded only. Starting a hosted server automatically is not done yet.
+
+## Session script
+
+In session mode the agent runs its bundled `session.lua` (in the agent jar) right after the game exposes its Java
+API to Lua, before the game's own Lua files load, and again after every Lua reset. It doesn't need the KRLZomBud mod
+enabled. It writes the `main-menu` / `in-game` stage markers and, when the session decides the mods, makes the main
+menu's and New Game's **Mods** buttons show a note ("Mods are managed by the KRL launcher in this session") instead of
+opening the mod list, and acts on `continue`. It sets the global `KRLZomBud_SessionLua`, so the KRLZomBud mod's own
+Lua, if enabled, leaves the markers to it. The Load screen's per-save mods button isn't covered yet.
 
 ## Lua
 
 - `KRLZomBud.isSessionMode()`: true when a session was requested (even if it failed).
-- `KRLZomBud.getSession()`: nil, or `{ id, gameBuild, safeMode, error, intent = { kind, save, server, address }, mods = { ids } }`.
-
-The in-game mods menu is not hidden in session mode yet; that is left for the launcher work.
+- `KRLZomBud.getSession()`: nil, or `{ id, gameBuild, safeMode, modSource, error, intent = { kind, save, server, address }, mods = { ids } }`.
+- `KRLZomBud.sessionControlsMods()`: true when the launcher chose the mods (session read, `modSource` session).
+- `KRLZomBud.takeSessionIntent()`: the intent table the first time it's called in such a session, nil afterwards.
 
 ## Command line
 
@@ -138,5 +160,5 @@ launcher written in Java can share it.
 - In the real game: the mod-list override at startup, `mods-loaded` / `main-menu` / `in-game` / `quit` markers, and
   that no game class is retransformed for session jars. The tests cover these with test classes standing in for game
   classes, calling the same hooks the bundled patch calls.
-- With a real launcher: anything about `intent`, hiding the in-game mods menu, and the launcher's own handling of the
-  stage file and report.
+- With the real launcher in the game: `session.lua` (markers, the Mods buttons' note, loading the save for
+  `continue`). Its syntax is checked by a unit test with the game's Lua compiler; its behaviour is not.

@@ -97,14 +97,14 @@ public class Loader {
     // ---- game hooks (Patch_ZomboidFileSystem, Patch_GameWindow) ---------------------------------------------
 
     public static void maybeReorderMods(List<String> mods) {
-        if (LoaderContext.current().session != null) {
+        if (LoaderContext.current().session != null && SessionLoader.controlsMods()) {
             return; // the launcher chose the order
         }
         ModListLoader.maybeReorderMods(mods);
     }
 
     public static void loadMods(List<String> mods) {
-        if (LoaderContext.current().sessionRequested) {
+        if (SessionLoader.controlsMods()) {
             SessionLoader.onLoadMods(); // jars were loaded at premain; never a second time here
             return;
         }

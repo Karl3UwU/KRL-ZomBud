@@ -104,10 +104,26 @@ public final class SessionFile {
         Session.CoreFixes coreFixes = readCoreFixes(o, err);
         String stageFile = err.requiredAbsPath(o, "stageFile", "stageFile");
         String reportDir = err.requiredAbsPath(o, "reportDir", "reportDir");
+        Session.ModSource modSource = readModSource(o, err);
+        if (modSource == Session.ModSource.GAME && !mods.isEmpty()) {
+            err.add("mods: must be empty when modSource is game (the game's own mod list is used)");
+        }
 
         err.throwIfAny();
         return new Session(schema, id, created, gameBuild, loaderVersion, intent, mods, safeMode, coreFixes,
-            stageFile, reportDir);
+            stageFile, reportDir, modSource);
+    }
+
+    /** Optional; absent means session. */
+    private static Session.ModSource readModSource(JsonObject o, Errors err) {
+        String v = err.optionalString(o, "modSource", "modSource");
+        if (v == null) return Session.ModSource.SESSION;
+        try {
+            return Session.ModSource.valueOf(v.toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            err.add("modSource: must be session or game (got \"" + v + "\")");
+            return Session.ModSource.SESSION;
+        }
     }
 
     private static Session.Intent readIntent(JsonObject o, Errors err) {
@@ -267,6 +283,7 @@ public final class SessionFile {
         o.add("coreFixes", cf);
         o.addProperty("stageFile", s.stageFile());
         o.addProperty("reportDir", s.reportDir());
+        if (s.usesGameModList()) o.addProperty("modSource", "game");
         return new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create().toJson(o) + "\n";
     }
 

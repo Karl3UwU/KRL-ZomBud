@@ -18,9 +18,17 @@ public record Session(
     boolean safeMode,
     CoreFixes coreFixes,
     String stageFile,
-    String reportDir
+    String reportDir,
+    ModSource modSource
 ) {
     public static final int SCHEMA_VERSION = 1;
+
+    /**
+     * Who decides the mod list. {@code SESSION} (the default): the session's {@code mods}. {@code GAME}: the game's
+     * own active mod list and the usual in-game Java loading, as without a session; the session then only gives
+     * the stage file and report dir (the launcher's "play modded as today" before it can pick mods itself).
+     */
+    public enum ModSource { SESSION, GAME }
 
     public enum IntentKind { CONTINUE, HOST, NEW, JOIN }
 
@@ -34,6 +42,11 @@ public record Session(
     public record JavaJar(String jar, String sha256, String pkg) {}
 
     public record CoreFixes(boolean enabled, Map<String, Boolean> overrides) {}
+
+    /** True when the game's own mod list is used ({@link ModSource#GAME}); {@code mods} is empty then. */
+    public boolean usesGameModList() {
+        return modSource == ModSource.GAME;
+    }
 
     /** Mod ids in load order, as the game's active mod list holds them (no leading backslash). */
     public List<String> modIds() {

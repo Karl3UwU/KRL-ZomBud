@@ -2,3 +2,6 @@ plugins {
     // Downloads the JDK requested by java.toolchain (25 by default) when no matching local JDK is installed.
     id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
 }
+
+// The launcher (Steam's %command% wrapper UI). Builds and tests without the game jar.
+include 'core', 'launcher'

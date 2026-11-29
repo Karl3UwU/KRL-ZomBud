@@ -133,7 +133,7 @@ public final class SessionCli {
         Session s = new Session(Session.SCHEMA_VERSION, id,
             OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.SECONDS).toString(),
             gameBuild, loaderVersion, intent, List.copyOf(mods), o.containsKey("safe-mode"),
-            new Session.CoreFixes(true, Map.of()), stageFile, reportDir);
+            new Session.CoreFixes(true, Map.of()), stageFile, reportDir, Session.ModSource.SESSION);
 
         String json = SessionFile.toJson(s);
         try {

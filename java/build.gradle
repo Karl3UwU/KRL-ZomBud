@@ -59,6 +59,9 @@ dependencies {
     implementation 'com.google.code.gson:gson:2.14.0'
 
     compileOnly files(GAME_CLASSPATH)
+
+    // krl-core: mod.info, versions, resolver; shared with the launcher (java/core)
+    implementation project(':core')
     
     // Test dependencies
     testImplementation 'org.junit.jupiter:junit-jupiter:6.1.3'
@@ -322,7 +325,7 @@ task copyNativeDll(type: Copy) {
         if (!sourceFile.exists()) {
             throw new RuntimeException("zbNative.dll not found at ${sourceFile.absolutePath}")
         }
-        println "[ZB] Copying zbNative.dll from ${sourceFile.absolutePath} to ${buildDir}/libs"
+        println "[KRL] Copying zbNative.dll from ${sourceFile.absolutePath} to ${buildDir}/libs"
     }
     
     from sourceFile
@@ -609,6 +612,7 @@ task test_patched(type: Test) {
 // (java -jar KRLZomBud.jar session create) against them and the game, then derives the files each test JVM uses:
 //   session.json         optional: approved, right sha256 | missing: wrong sha256 | argtype: right sha256, not approved
 //   session-safe.json    same mods, safeMode true
+//   session-gamelist.json no mods, modSource game (the launcher's "play modded as today")
 //   session-corrupt.json not JSON
 // plus mod_approvals.json in each config dir. Each test_session* task starts the agent with one of them.
 def sessionFixtureDir = layout.buildDirectory.dir('session-fixture').get().asFile
@@ -660,10 +664,11 @@ task prepareSessionFixtures(type: JavaExec) {
             s.mods.find { it.id == 'SessionTestMissing' }.java[0].sha256 = '0' * 64
         }
         write('session-safe') { s -> s.safeMode = true }
+        write('session-gamelist') { s -> s.mods = []; s.modSource = 'game' }
         new File(sessionFixtureDir, 'session-corrupt.json').text = '{ "schema": 1, "id": '
 
         // approve only the optional mod's jar (and the missing one, so only its sha256 can stop it)
-        ['session', 'session-safe', 'session-corrupt', 'session-missing'].each { name ->
+        ['session', 'session-safe', 'session-corrupt', 'session-missing', 'session-gamelist'].each { name ->
             def cfg = new File(sessionFixtureDir, "${name}-config")
             cfg.mkdirs()
             new File(cfg, 'mod_approvals.json').text = groovy.json.JsonOutput.toJson([
@@ -707,11 +712,12 @@ registerSessionTest('test_session', 'SessionModeTest', 'session.json', false)
 registerSessionTest('test_session_safe', 'SessionSafeModeTest', 'session-safe.json', false)
 registerSessionTest('test_session_corrupt', 'SessionCorruptFileTest', 'session-corrupt.json', false)
 registerSessionTest('test_session_missing', 'SessionMissingFileTest', 'session-missing.json', true)
+registerSessionTest('test_session_gamelist', 'SessionGameModListTest', 'session-gamelist.json', true)
 
 task test_sessions {
     description = 'All session-mode agent tests'
     group = 'verification'
-    dependsOn 'test_session', 'test_session_safe', 'test_session_corrupt', 'test_session_missing'
+    dependsOn 'test_session', 'test_session_safe', 'test_session_corrupt', 'test_session_missing', 'test_session_gamelist'
 }
 
 // Unit tests (test/ source set) - e.g. AccessorTest, VersionCheckTest, PatchTest

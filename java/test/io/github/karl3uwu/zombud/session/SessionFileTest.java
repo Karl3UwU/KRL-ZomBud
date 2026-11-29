@@ -47,6 +47,22 @@ class SessionFileTest {
         assertEquals(Session.IntentKind.NEW, s.intent().kind());
     }
 
+    @Test
+    void launcherGameModListExample() throws Exception {
+        Session s = SessionFile.read(EXAMPLES.resolve("valid-launcher-game-mods.json"));
+        assertTrue(s.usesGameModList());
+        assertEquals(Session.ModSource.GAME, s.modSource());
+        assertTrue(s.mods().isEmpty());
+        assertEquals(s, SessionFile.parse(SessionFile.toJson(s)), "modSource survives a write");
+    }
+
+    @Test
+    void modSourceDefaultsToSession() throws Exception {
+        Session s = SessionFile.read(EXAMPLES.resolve("valid-minimal.json"));
+        assertEquals(Session.ModSource.SESSION, s.modSource());
+        assertFalse(SessionFile.toJson(s).contains("modSource"), "default not written");
+    }
+
     @ParameterizedTest
     @MethodSource("invalidExamples")
     void invalidExamplesAreRejected(Path file) {
