@@ -88,9 +88,9 @@ jobs:
       - name: Report what was not checked
         run: |
           {
-            echo "### Java: setup checked, krl-core and launcher tested; agent compile and tests not run"
+            echo "### Java: setup checked, krl-core (incl. session schema and examples) and launcher tested; agent compile and tests not run"
             echo "Compiling the agent needs projectzomboid.jar, which can't be used in CI. Run locally before merging:"
             echo '```'
-            echo "cd java && ./gradlew shadowJar unitTest test_vanilla test_patched"
+            echo "cd java && ./gradlew shadowJar unitTest test_vanilla test_patched test_sessions"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
