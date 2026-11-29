@@ -146,20 +146,31 @@ static int krl_status_handled(const WCHAR *statusFile) {
 
 /* ---- processes ------------------------------------------------------------------------------------------------ */
 
-/* Runs cmdline (modifiable copy made here), waits, stores the exit code. Returns 0 when it couldn't start. */
-static int krl_run_wait(const WCHAR *app, const WCHAR *cmdline, DWORD *exitCode) {
+/*
+ * Runs cmdline (modifiable copy made here), waits, stores the exit code. Returns 0 when it couldn't start; then
+ * *startError (may be NULL) holds the Windows error, read before anything else can change it.
+ */
+static int krl_run_wait(const WCHAR *app, const WCHAR *cmdline, DWORD *exitCode, DWORD *startError) {
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     WCHAR *copy = krl_alloc((SIZE_T)lstrlenW(cmdline) + 1);
     BOOL ok;
-    if (!copy) return 0;
+    DWORD err;
+    if (!copy) {
+        if (startError) *startError = ERROR_NOT_ENOUGH_MEMORY;
+        return 0;
+    }
     lstrcpyW(copy, cmdline);
     memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);
     memset(&pi, 0, sizeof(pi));
     ok = CreateProcessW(app, copy, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+    err = ok ? 0 : GetLastError();
     krl_free(copy);
-    if (!ok) return 0;
+    if (!ok) {
+        if (startError) *startError = err;
+        return 0;
+    }
     CloseHandle(pi.hThread);
     WaitForSingleObject(pi.hProcess, INFINITE);
     if (!GetExitCodeProcess(pi.hProcess, exitCode)) *exitCode = 1;
@@ -167,12 +178,24 @@ static int krl_run_wait(const WCHAR *app, const WCHAR *cmdline, DWORD *exitCode)
     return 1;
 }
 
-/* The original command, unchanged. */
-static DWORD krl_run_vanilla(const WCHAR *rest) {
-    DWORD code = 1;
-    if (!krl_run_wait(NULL, rest, &code)) {
+/*
+ * The original command, unchanged. gameExe (argv[1]) is also passed as the program to run when it names an existing
+ * file, so an unquoted path with spaces ("C:\Program Files (x86)\...") can't resolve to C:\Program.exe; otherwise
+ * Windows resolves the command line itself, as before.
+ */
+static DWORD krl_run_vanilla(const WCHAR *gameExe, const WCHAR *rest) {
+    DWORD code = 1, err = 0;
+    WCHAR *app = krl_alloc(MAX_PATH * 4);
+    int started;
+    if (app && gameExe) {
+        DWORD n = GetFullPathNameW(gameExe, MAX_PATH * 4, app, NULL);
+        if (n == 0 || n >= MAX_PATH * 4 || !krl_is_file(app)) app[0] = 0;
+    }
+    started = krl_run_wait(app && app[0] ? app : NULL, rest, &code, &err);
+    krl_free(app);
+    if (!started) {
         WCHAR msg[512];
-        wsprintfW(msg, L"Could not start the game (Windows error %lu).\n\n%.400ls", GetLastError(), rest);
+        wsprintfW(msg, L"Could not start the game (Windows error %lu).\n\n%.400ls", err, rest);
         MessageBoxW(NULL, msg, KRL_TITLE, MB_OK | MB_ICONERROR);
         return 1;
     }
@@ -190,7 +213,10 @@ static int krl_run_launcher(const WCHAR *gameExe, const WCHAR *rest, DWORD *exit
     if (!javaw || !jar || !status) goto done;
 
     /* <game dir>\jre64\bin\javaw.exe */
-    if (!GetFullPathNameW(gameExe, (DWORD)cap, javaw, NULL) || !krl_dirname(javaw)) goto done;
+    {
+        DWORD n = GetFullPathNameW(gameExe, (DWORD)cap, javaw, NULL);
+        if (n == 0 || n >= cap || !krl_dirname(javaw)) goto done;
+    }
     if (!krl_append(javaw, cap, L"\\jre64\\bin\\javaw.exe") || !krl_is_file(javaw)) goto done;
 
     /* <stub dir>\KRLLauncher.jar */
@@ -200,10 +226,13 @@ static int krl_run_launcher(const WCHAR *gameExe, const WCHAR *rest, DWORD *exit
     }
     if (!krl_dirname(jar) || !krl_append(jar, cap, L"\\KRLLauncher.jar") || !krl_is_file(jar)) goto done;
 
-    if (!GetTempPathW(MAX_PATH + 1, tmpDir) || !GetTempFileNameW(tmpDir, L"krl", 0, status)) goto done;
+    {
+        DWORD n = GetTempPathW(MAX_PATH + 1, tmpDir);
+        if (n == 0 || n >= MAX_PATH + 1 || !GetTempFileNameW(tmpDir, L"krl", 0, status)) goto done;
+    }
 
     cmd = krl_build_launcher_cmdline(javaw, jar, status, rest);
-    if (cmd && krl_run_wait(javaw, cmd, exitCode)) {
+    if (cmd && krl_run_wait(javaw, cmd, exitCode, NULL)) {
         handled = krl_status_handled(status);
     }
     DeleteFileW(status);
@@ -233,7 +262,7 @@ static DWORD krl_main(void) {
         return 2;
     }
     if (!krl_run_launcher(argv[1], rest, &code)) {
-        code = krl_run_vanilla(rest);
+        code = krl_run_vanilla(argv[1], rest);
     }
     LocalFree(argv);
     return code;

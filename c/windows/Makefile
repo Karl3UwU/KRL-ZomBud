@@ -2,11 +2,11 @@ NAME=zbNative
 ARCH=x86_64
 
 CC=$(ARCH)-w64-mingw32-gcc
-CFLAGS=-Wall -Os -D_WIN32_WINNT=0x0A00
+CFLAGS=-Wall -Wextra -Os -D_WIN32_WINNT=0x0A00
 LDFLAGS=-shared -Wl,--gc-sections -Wl,--strip-all -nostdlib -Wl,--entry=DllMain
 
 TARGET1=$(NAME).dll
-SOURCES1=$(NAME).o
+SOURCES1=$(NAME).c
 OBJECTS1=$(SOURCES1:.c=.o)
 DEF1=$(NAME).def
 

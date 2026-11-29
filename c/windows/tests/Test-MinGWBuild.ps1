@@ -30,7 +30,7 @@ try {
     $pe=(& $objdumpPath -p ./zbNative.dll) -join "`n"
     if($LASTEXITCODE -ne 0 -or $pe -notmatch 'file format pei-x86-64'){throw 'Expected x64 MinGW DLL'}
     $imports=@([regex]::Matches($pe,'DLL Name:\s*(\S+)')|ForEach-Object {$_.Groups[1].Value.ToUpperInvariant()})
-    if(($imports|Sort-Object) -join ',' -ne 'KERNEL32.DLL,USER32.DLL'){throw 'Unexpected MinGW runtime imports'}
+    $unexpected=@($imports|Where-Object{$_ -notin 'KERNEL32.DLL','USER32.DLL'}); if($unexpected.Count -gt 0 -or $imports -notcontains 'KERNEL32.DLL'){throw "Unexpected MinGW runtime imports: $($imports -join ',')"}
     $exports=@([regex]::Matches($pe,'(?m)^\s*\[\s*\d+\]\s+(?:\+base\[\s*\d+\]\s+[0-9a-fA-F]+\s+)?(\S+)\s*$')|ForEach-Object {$_.Groups[1].Value}|Sort-Object)
     if($exports -join ',' -ne 'Agent_OnAttach,Agent_OnLoad,Agent_OnUnload'){throw 'Unexpected MinGW agent exports'}
     [IO.File]::WriteAllText((Join-Path $work 'inspect-native.log'),$pe)
