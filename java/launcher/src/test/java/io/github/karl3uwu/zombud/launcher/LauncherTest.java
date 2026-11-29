@@ -72,8 +72,7 @@ class LauncherTest {
             runs.add(new Run(cmd, env));
             onStarted.run();
             if (env != null) {
-                String jto = env.get("JAVA_TOOL_OPTIONS");
-                Path session = Path.of(jto.substring(jto.indexOf("-Dkrl.session=\"") + 15, jto.indexOf('"', jto.indexOf("-Dkrl.session=\"") + 15)));
+                Path session = Path.of(env.get(ModdedEnvironment.KRL_SESSION));
                 Path stage = session.resolveSibling(session.getFileName().toString().replace(".json", ".stage"));
                 StringBuilder sb = new StringBuilder();
                 for (String st : stages) sb.append("2026-11-29T00:00:00Z ").append(st).append("\n");
@@ -96,7 +95,7 @@ class LauncherTest {
         assertEquals(1, runs.size());
         assertEquals(command.command(), runs.get(0).command());
         assertNull(runs.get(0).env(), "nothing added: inherit");
-        assertEquals(List.of(Launcher.STATUS_STARTED), statuses);
+        assertEquals(List.of(Launcher.STATUS_STARTING, Launcher.STATUS_STARTED), statuses);
         assertTrue(crashes.isEmpty(), "vanilla crashes are not ours to judge");
     }
 
@@ -108,7 +107,9 @@ class LauncherTest {
         Run r = runs.get(0);
         assertEquals(command.command(), r.command(), "same command as vanilla");
         String jto = r.env().get("JAVA_TOOL_OPTIONS");
-        assertTrue(jto.startsWith("-javaagent:\"" + agent.toAbsolutePath() + "\" -Dkrl.session=\""), jto);
+        assertEquals("-javaagent:\"" + agent.toAbsolutePath() + "\"", jto);
+        Path session = Path.of(r.env().get(ModdedEnvironment.KRL_SESSION));
+        assertTrue(Files.isRegularFile(session) && session.startsWith(sessionsDir), session.toString());
         assertTrue(r.env().get("Path").startsWith(command.jreBin().toString()), r.env().get("Path"));
         assertEquals("108600", r.env().get("SteamAppId"));
         assertFalse(baseEnv.containsKey("JAVA_TOOL_OPTIONS"), "launcher's own environment untouched");
@@ -188,15 +189,46 @@ class LauncherTest {
         assertEquals(2, runs.size());
         assertNotNull(runs.get(0).env());
         assertNull(runs.get(1).env());
-        assertEquals(List.of(Launcher.STATUS_STARTED), statuses);
+        assertEquals(List.of(Launcher.STATUS_STARTING, Launcher.STATUS_UI, Launcher.STATUS_STARTING,
+            Launcher.STATUS_STARTED), statuses, "starting taken back after the failed start");
     }
 
     @Test
-    void vanillaStartFailureLeavesNoStatusSoTheStubRunsTheCommand() {
+    void vanillaStartFailureLeavesNoHandledStatusSoTheStubRunsTheCommand() {
         Launcher.GameRunner runner = (cmd, env, onStarted) -> { throw new IOException("not found"); };
         int code = launcher((a, p) -> Launcher.Plan.VANILLA, runner).run();
         assertEquals(1, code);
-        assertTrue(statuses.isEmpty());
+        assertEquals(List.of(Launcher.STATUS_STARTING, Launcher.STATUS_UI), statuses,
+            "the last status is not one the stub treats as handled");
+    }
+
+    @Test
+    void startingIsWrittenBeforeTheGameProcessStarts() {
+        List<String> atStart = new ArrayList<>();
+        Launcher.GameRunner runner = (cmd, env, onStarted) -> {
+            atStart.addAll(statuses);
+            onStarted.run();
+            return 0;
+        };
+        launcher((a, p) -> Launcher.Plan.VANILLA, runner).run();
+        assertEquals(List.of(Launcher.STATUS_STARTING), atStart);
+    }
+
+    @Test
+    void guardedStatusNeverReplacesStartedOrCancelledWithUi() {
+        List<String> written = new ArrayList<>();
+        Launcher.StubStatus g = Launcher.guarded(written::add);
+        g.write(Launcher.STATUS_UI);
+        g.write(Launcher.STATUS_STARTING);
+        g.write(Launcher.STATUS_UI);
+        g.write(Launcher.STATUS_STARTED);
+        g.write(Launcher.STATUS_UI);
+        assertEquals(List.of("ui", "starting", "ui", "started"), written);
+        written.clear();
+        Launcher.StubStatus c = Launcher.guarded(written::add);
+        c.write(Launcher.STATUS_CANCELLED);
+        c.write(Launcher.STATUS_UI);
+        assertEquals(List.of("cancelled"), written);
     }
 
     @Test
@@ -218,7 +250,7 @@ class LauncherTest {
         assertEquals(3, ids.size());
         assertEquals(List.of("A"), SessionWriter.readRequest(sessionsDir.resolve(ids.get(1) + ".json")).ids());
         assertTrue(SessionWriter.readRequest(sessionsDir.resolve(ids.get(2) + ".json")).safeMode());
-        assertEquals(List.of(Launcher.STATUS_STARTED), statuses, "status written once");
+        assertEquals(List.of(Launcher.STATUS_STARTING, Launcher.STATUS_STARTED), statuses, "status written once");
     }
 
     @Test

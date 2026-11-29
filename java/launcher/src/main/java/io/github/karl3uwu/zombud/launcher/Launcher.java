@@ -49,9 +49,11 @@ public final class Launcher {
     }
 
     /**
-     * Tells KRLLauncher.exe what happened (its {@code --status-file} option names the file): {@code started} once a
-     * game runs, {@code cancelled} when the player closed the window. Nothing written means the launcher failed, and
-     * the stub runs the original command itself.
+     * Tells KRLLauncher.exe what happened (its {@code --status-file} option names the file): {@code ui} once the
+     * window is visible, {@code starting} just before a game is started, {@code started} once it runs,
+     * {@code cancelled} when the player closed the window. The stub ends a launcher that wrote nothing within 30 s
+     * and plays vanilla; when the launcher ends without {@code starting}, {@code started} or {@code cancelled}, the
+     * stub runs the original command itself. {@code starting} counts as handled, so the game never starts twice.
      */
     public interface StubStatus {
         void write(String status);
@@ -64,6 +66,8 @@ public final class Launcher {
                         Supplier<Map<String, String>> modNames) {}
 
     public static final String AGENT_JAR = "KRLZomBud.jar";
+    public static final String STATUS_UI = "ui";
+    public static final String STATUS_STARTING = "starting";
     public static final String STATUS_STARTED = "started";
     public static final String STATUS_CANCELLED = "cancelled";
 
@@ -84,11 +88,12 @@ public final class Launcher {
             : List.of(launcherJarDir.resolve(AGENT_JAR), gameDir.resolve(AGENT_JAR));
     }
 
+    /**
+     * The first existing candidate, absolute, whose path can go into {@code -javaagent} (see {@link AgentPath}: a
+     * folder name the ANSI code page can't hold is skipped), or null.
+     */
     public static Path findAgent(List<Path> candidates) {
-        for (Path p : candidates) {
-            if (Files.isRegularFile(p)) return p.toAbsolutePath();
-        }
-        return null;
+        return AgentPath.find(candidates, AgentPath.ansiCharset());
     }
 
     /** Returns the exit code for the launcher process: the last game's, or 0 when nothing ran. */
@@ -98,7 +103,10 @@ public final class Launcher {
         Plan plan;
         try {
             agent = findAgent(s.agentCandidates());
-            String problem = agent == null ? AGENT_JAR + " not found in " + s.agentCandidates() : null;
+            String problem = agent == null ? AgentPath.problem(s.agentCandidates(), AgentPath.ansiCharset()) : null;
+            if (agent != null && AgentPath.skippedAny(s.agentCandidates(), AgentPath.ansiCharset(), agent)) {
+                s.log().log("agent path outside the ANSI code page skipped, using " + agent);
+            }
             plan = chooser.choose(agent != null, problem);
             if (plan == null || plan.kind() == null) throw new IllegalStateException("no choice");
             if (plan.kind() == Kind.MODDED && (agent == null || plan.request() == null)) throw new IllegalStateException(problem);
@@ -192,6 +200,8 @@ public final class Launcher {
 
     /** Null when the game couldn't be started. */
     private Integer runGame(String what, List<String> cmd, Map<String, String> env) {
+        // Before the process exists: if "started" can't be written later, the stub still won't start a second game.
+        if (!startedAny) s.status().write(STATUS_STARTING);
         try {
             int code = s.runner().run(cmd, env, () -> {
                 if (!startedAny) s.status().write(STATUS_STARTED);
@@ -202,6 +212,8 @@ public final class Launcher {
             return code;
         } catch (IOException | RuntimeException e) {
             s.log().log("game could not be started (" + what + "): " + e);
+            // nothing runs: take "starting" back, so the stub can still run the original command (fail open)
+            if (!startedAny) s.status().write(STATUS_UI);
             return null;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -228,15 +240,30 @@ public final class Launcher {
         }
     }
 
-    /** The real {@link StubStatus}: the file given with {@code --status-file}, or nothing without one. */
+    /**
+     * The real {@link StubStatus}: the file given with {@code --status-file}, or nothing without one. {@code ui}
+     * never replaces {@code started} or {@code cancelled} (the stub would then run the game a second time).
+     */
     public static StubStatus fileStatus(String path) {
-        return st -> {
+        return guarded(st -> {
             if (path == null || path.isBlank()) return;
             try {
                 Files.writeString(Path.of(path), st, StandardCharsets.UTF_8);
             } catch (IOException | RuntimeException ignored) {
                 // the stub then treats it as a failed launcher; nothing better to do here
             }
+        });
+    }
+
+    /** Drops {@code ui} once {@code started} or {@code cancelled} was written. */
+    static StubStatus guarded(StubStatus raw) {
+        String[] last = {null};
+        return st -> {
+            synchronized (last) {
+                if (STATUS_UI.equals(st) && (STATUS_STARTED.equals(last[0]) || STATUS_CANCELLED.equals(last[0]))) return;
+                last[0] = st;
+            }
+            raw.write(st);
         };
     }
 

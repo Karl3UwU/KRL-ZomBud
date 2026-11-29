@@ -1,10 +1,15 @@
 package io.github.karl3uwu.zombud.launcher;
 
+import java.awt.AWTEvent;
+import java.awt.Toolkit;
+import java.awt.event.AWTEventListener;
+import java.awt.event.WindowEvent;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
@@ -37,6 +42,7 @@ public final class Main {
         Path krlDir = userRoot.resolve("KRL");
         LauncherLog log = new LauncherLog(krlDir.resolve("launcher.log"));
         if (!Theme.install()) log.log("FlatLaf look unavailable, using the system look");
+        reportFirstWindow(status, log);
         Launcher launcher;
         try {
             List<Path> candidates = Launcher.agentCandidates(launcherJarDir(), command.gameDir());
@@ -59,6 +65,26 @@ public final class Main {
             launcher = new Launcher(setup, (a, p) -> Launcher.Plan.VANILLA, (o, s, safe) -> Launcher.Plan.CANCEL);
         }
         System.exit(launcher.run());
+    }
+
+    /**
+     * Writes {@code ui} to the status file when the first window becomes visible: KRLLauncher.exe ends a launcher
+     * that shows nothing within 30 s (JVM stall, UI deadlock) and plays vanilla instead.
+     */
+    static void reportFirstWindow(Launcher.StubStatus status, LauncherLog log) {
+        try {
+            AtomicBoolean done = new AtomicBoolean();
+            AWTEventListener[] self = new AWTEventListener[1];
+            self[0] = e -> {
+                if (e.getID() == WindowEvent.WINDOW_OPENED && done.compareAndSet(false, true)) {
+                    status.write(Launcher.STATUS_UI);
+                    Toolkit.getDefaultToolkit().removeAWTEventListener(self[0]);
+                }
+            };
+            Toolkit.getDefaultToolkit().addAWTEventListener(self[0], AWTEvent.WINDOW_EVENT_MASK);
+        } catch (RuntimeException | Error e) {
+            log.log("can't watch for the launcher window (" + e + "); the stub may end the launcher after 30 s");
+        }
     }
 
     /** Steam's install folder (its libraryfolders.vdf lists every library), when it's in the usual place. */
