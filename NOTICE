@@ -43,6 +43,19 @@ Bouncy Castle 1.86 (org.bouncycastle:bcprov-jdk18on), relocated to io.github.kar
   License: MIT (third_party/licenses/BouncyCastle-MIT.txt)
 
 ------------------------------------------------------------------------------
+Third-party software bundled in KRLLauncher.jar
+------------------------------------------------------------------------------
+
+The launcher jar (KRLLauncher.jar) includes the following library. Its license
+text is in third_party/licenses/ (and in META-INF/third-party-licenses/ inside
+the jar).
+
+FlatLaf 3.8 (com.formdev:flatlaf), including its native window-decoration libraries
+  https://www.formdev.com/flatlaf/
+  Copyright 2019-2026 FormDev Software GmbH
+  License: Apache License 2.0 (third_party/licenses/Apache-2.0.txt)
+
+------------------------------------------------------------------------------
 NOTICE from Byte Buddy (reproduced as required by the Apache License 2.0)
 ------------------------------------------------------------------------------
 

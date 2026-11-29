@@ -1,0 +1,237 @@
+package io.github.karl3uwu.zombud.launcher;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+import io.github.karl3uwu.zombud.core.Approvals;
+import io.github.karl3uwu.zombud.core.InstalledMod;
+import io.github.karl3uwu.zombud.core.ModScanner;
+import io.github.karl3uwu.zombud.core.Resolver;
+
+/**
+ * Installed mods, jar hashes, approvals and saved mod sets: everything the launcher needs to turn a mod list into a
+ * {@link LaunchRequest}. Caches live in {@code <KRL>\cache\}; mod sets are {@code <KRL>\modsets\<name>.txt}, one id
+ * per line.
+ */
+public final class ModCatalog {
+    public static final String LAST_SET = "_last";
+
+    private final Path krlDir;
+    private final String gameBuild;
+    private final String loaderVersion;
+    private final Map<String, InstalledMod> installed;
+    private final Map<String, String> shaCache = new ConcurrentHashMap<>();
+    private final Path approvalsFile;
+    private Approvals approvals;
+    private String approvalsProblem;
+
+    private ModCatalog(Path krlDir, String gameBuild, String loaderVersion, Map<String, InstalledMod> installed, Path approvalsFile) {
+        this.krlDir = krlDir;
+        this.gameBuild = gameBuild;
+        this.loaderVersion = loaderVersion;
+        this.installed = installed;
+        this.approvalsFile = approvalsFile;
+        loadShaCache();
+        reloadApprovals();
+    }
+
+    /** Scans the mod folders (mod.info texts cached in {@code <KRL>\cache\mod-index.bin}). */
+    public static ModCatalog load(Path userRoot, Path krlDir, List<Path> steamLibraries, String gameBuild,
+                                  String loaderVersion, Path approvalsFile) {
+        Path indexFile = krlDir.resolve("cache").resolve("mod-index.bin");
+        ModScanner.Index index = ModScanner.Index.load(indexFile);
+        Map<String, InstalledMod> mods = ModScanner.scan(ModScanner.roots(userRoot, steamLibraries), gameBuild, index);
+        try {
+            index.save(indexFile);
+        } catch (IOException ignored) {
+            // next scan reads the files again
+        }
+        return new ModCatalog(krlDir, gameBuild, loaderVersion, mods, approvalsFile);
+    }
+
+    /** For tests: an already scanned set. */
+    static ModCatalog of(Path krlDir, String gameBuild, String loaderVersion, Map<String, InstalledMod> installed, Path approvalsFile) {
+        return new ModCatalog(krlDir, gameBuild, loaderVersion, installed, approvalsFile);
+    }
+
+    public Map<String, InstalledMod> installed() {
+        return installed;
+    }
+
+    public String gameBuild() {
+        return gameBuild;
+    }
+
+    public String loaderVersion() {
+        return loaderVersion;
+    }
+
+    /** Why approvals can't be changed (the file exists but couldn't be read), or null. */
+    public String approvalsProblem() {
+        return approvalsProblem;
+    }
+
+    public void reloadApprovals() {
+        try {
+            approvals = Approvals.load(approvalsFile);
+            approvalsProblem = null;
+        } catch (IOException e) {
+            approvals = null;
+            approvalsProblem = e.getMessage();
+        }
+    }
+
+    public Resolver.Resolution resolve(List<String> ids) {
+        Resolver r = new Resolver(installed, gameBuild, loaderVersion, this::sha256,
+            sha -> approvals == null ? null : approvals.decision(sha));
+        return r.resolve(ids);
+    }
+
+    /** Records approve/deny for jars (keyed by the resolver's jar) and writes the approvals file. */
+    public void decide(Resolver.Resolution res, List<Resolver.Jar> jars, boolean allow) throws IOException {
+        if (approvals == null) throw new IOException("approvals file can't be changed: " + approvalsProblem);
+        for (Resolver.Jar j : jars) {
+            Resolver.Entry owner = res.entries().stream().filter(e -> e.jars().contains(j)).findFirst().orElse(null);
+            String id = owner != null ? owner.id() : j.pkg();
+            Long ws = owner != null && owner.mod() != null ? owner.mod().workshopId() : null;
+            approvals.decide(id, ws, j.sha256(), allow);
+        }
+        approvals.save();
+    }
+
+    /** The launch for a resolved list: installed mods only, approved jars only. */
+    public static LaunchRequest request(Resolver.Resolution res, LaunchRequest.Intent intent, String label, List<String> extraArgs) {
+        List<LaunchRequest.SessionMod> mods = new ArrayList<>();
+        for (Resolver.Entry e : res.entries()) {
+            if (e.mod() == null) continue;
+            List<LaunchRequest.Jar> jars = new ArrayList<>();
+            for (Resolver.Jar j : e.jars()) {
+                if (Boolean.TRUE.equals(j.approved())) jars.add(new LaunchRequest.Jar(j.path(), j.sha256(), j.pkg()));
+            }
+            mods.add(new LaunchRequest.SessionMod(e.id(), e.mod().workshopId(), e.mod().dir(), jars));
+        }
+        return new LaunchRequest(mods, intent, false, false, extraArgs, label);
+    }
+
+    // ---- jar hashes ------------------------------------------------------------------------------------------------
+
+    /** SHA-256 hex of a file, cached by path, size and time (also on disk); null when unreadable. */
+    public String sha256(Path file) {
+        String key;
+        try {
+            BasicFileAttributes a = Files.readAttributes(file, BasicFileAttributes.class);
+            key = file.toAbsolutePath().normalize() + "|" + a.size() + "|" + a.lastModifiedTime().toMillis();
+        } catch (IOException e) {
+            return null;
+        }
+        String hit = shaCache.get(key);
+        if (hit != null) return hit;
+        try (InputStream in = Files.newInputStream(file)) {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[65536];
+            for (int n; (n = in.read(buf)) > 0; ) md.update(buf, 0, n);
+            String sha = HexFormat.of().formatHex(md.digest());
+            shaCache.put(key, sha);
+            saveShaCache();
+            return sha;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private Path shaFile() {
+        return krlDir.resolve("cache").resolve("sha256.txt");
+    }
+
+    private void loadShaCache() {
+        try {
+            for (String line : Files.readAllLines(shaFile(), StandardCharsets.UTF_8)) {
+                int tab = line.lastIndexOf('\t');
+                if (tab > 0) shaCache.put(line.substring(0, tab), line.substring(tab + 1));
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // empty cache
+        }
+    }
+
+    private synchronized void saveShaCache() {
+        try {
+            Files.createDirectories(shaFile().getParent());
+            StringBuilder sb = new StringBuilder();
+            shaCache.forEach((k, v) -> sb.append(k).append('\t').append(v).append('\n'));
+            Files.writeString(shaFile(), sb.toString(), StandardCharsets.UTF_8);
+        } catch (IOException | RuntimeException ignored) {
+            // no cache
+        }
+    }
+
+    // ---- mod sets --------------------------------------------------------------------------------------------------
+
+    public Path modSetsDir() {
+        return krlDir.resolve("modsets");
+    }
+
+    /** Saved set names, sorted ({@link #LAST_SET} excluded). */
+    public List<String> modSets() {
+        List<String> out = new ArrayList<>();
+        if (!Files.isDirectory(modSetsDir())) return out;
+        try (DirectoryStream<Path> s = Files.newDirectoryStream(modSetsDir(), "*.txt")) {
+            for (Path p : s) {
+                String n = p.getFileName().toString();
+                n = n.substring(0, n.length() - 4);
+                if (!n.equals(LAST_SET)) out.add(n);
+            }
+        } catch (IOException ignored) {
+            // none
+        }
+        out.sort(String.CASE_INSENSITIVE_ORDER);
+        return out;
+    }
+
+    /** The set's ids, or null when it doesn't exist. */
+    public List<String> loadModSet(String name) {
+        Path f = modSetsDir().resolve(safeName(name) + ".txt");
+        try {
+            List<String> ids = new ArrayList<>();
+            for (String line : Files.readAllLines(f, StandardCharsets.UTF_8)) {
+                String t = line.trim();
+                if (!t.isEmpty() && !t.startsWith("#") && !ids.contains(t)) ids.add(t);
+            }
+            return ids;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    public void saveModSet(String name, List<String> ids) throws IOException {
+        Files.createDirectories(modSetsDir());
+        Files.writeString(modSetsDir().resolve(safeName(name) + ".txt"), String.join("\n", ids) + "\n", StandardCharsets.UTF_8);
+    }
+
+    /** File-name-safe set name: letters, digits, space, dash, underscore, dot. */
+    static String safeName(String name) {
+        String s = name == null ? "" : name.trim().replaceAll("[^A-Za-z0-9 ._-]", "_");
+        return s.isEmpty() || s.startsWith(".") ? "_" + s : s;
+    }
+
+    /** Mods by display name, for the picker. */
+    public Map<String, InstalledMod> sortedByName() {
+        Map<String, InstalledMod> out = new LinkedHashMap<>();
+        installed.values().stream()
+            .sorted((a, b) -> a.displayName().compareToIgnoreCase(b.displayName()))
+            .forEach(m -> out.put(m.id(), m));
+        return out;
+    }
+}

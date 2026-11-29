@@ -30,24 +30,30 @@ cd java
 .\gradlew shadowJar                          # KRLZomBud.jar -> java\build\jdk25\libs\
 .\gradlew unitTest test_vanilla test_patched # the three main test suites
 .\gradlew test_sessions                      # session-mode agent tests
+.\gradlew :launcher:test :launcher:jar       # the launcher (no game needed) -> java\launcher\build\libs\
+.\gradlew :core:test                         # krl-core, shared by agent and launcher (no game needed)
+.\gradlew :launcher:uiPreview                # paints the launcher screens to PNGs, no window (see Launcher.md, Look)
 ```
 
 - `unitTest`: plain unit tests.
 - `test_vanilla`: runs without the agent.
 - `test_patched`: runs with the built jar attached as a Java agent and applies the patches in `testpatches/`, plus
   the deliberately broken mods in `testbroken/`.
-- `test_sessions`: four short JVM runs with a launcher session file (normal, safe mode, corrupt file, missing file).
+- `test_sessions`: five short JVM runs with a launcher session file (normal, safe mode, corrupt file, missing file,
+  the game's own mod list).
   The session files are made by the real `session create` CLI from mod folders built around the `testbroken` jars.
 
 The launcher session file format, the agent's session mode and the `session create/validate` CLI are described in
-[SessionFile.md](SessionFile.md).
+[SessionFile.md](SessionFile.md). The launcher itself (`java/launcher`, the shared `java/core` module and the
+`KRLLauncher.exe` stub built with the native loader) is described in [Launcher.md](Launcher.md).
 
 ### What CI checks, and what it doesn't
 
-GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request. It builds `zbNative.dll`, runs the installer's
-Go tests on Windows and Linux, and checks that the Gradle setup loads and provisions JDK 25.
+GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request. It builds `zbNative.dll` and
+`KRLLauncher.exe`, runs the installer's Go tests on Windows and Linux, checks that the Gradle setup loads and
+provisions JDK 25, and builds and tests krl-core and the launcher (they don't need the game).
 
-CI can't compile the Java code or run its tests: that needs `projectzomboid.jar`, which can't be used there. Run the
+CI can't compile the agent or run its tests: that needs `projectzomboid.jar`, which can't be used there. Run the
 build and all three test suites locally before you open or merge a pull request.
 
 ## Native loader (`zbNative.dll`)
@@ -57,7 +63,8 @@ cd c\windows
 mingw32-make
 ```
 
-The Makefile targets Windows 10 (`-D_WIN32_WINNT=0x0A00`), which the runtime guard needs. On Linux or macOS, install
+This builds `zbNative.dll` and the launcher stub `KRLLauncher.exe`. The Makefile targets Windows 10
+(`-D_WIN32_WINNT=0x0A00`), which the runtime guard needs. On Linux or macOS, install
 the `mingw-w64` package and run `make` instead.
 
 ## Installer
@@ -95,4 +102,4 @@ when IntelliJ shows a decompiled game class ("Choose Sources...").
 
 Copy `java\build\jdk25\libs\KRLZomBud.jar` and `c\windows\zbNative.dll` into the game folder (back up the originals
 first). Don't leave a `KRLZomBud.jar.zbs` signature file next to a self-built jar: a signature that doesn't match its
-jar blocks loading. Watch `%USERPROFILE%\Zomboid\console.txt` for `[ZB]` lines.
+jar blocks loading. Watch `%USERPROFILE%\Zomboid\console.txt` for `[KRL]` lines.

@@ -10,7 +10,14 @@ SOURCES1=$(NAME).o
 OBJECTS1=$(SOURCES1:.c=.o)
 DEF1=$(NAME).def
 
-all: $(TARGET1)
+# KRLLauncher.exe: the launcher's native stub (GUI subsystem, no console, no CRT). See krlLauncher.c.
+TARGET2=KRLLauncher.exe
+LDFLAGS2=-mwindows -municode -Wl,--gc-sections -Wl,--strip-all -nostdlib -Wl,--entry=krl_start
+
+all: $(TARGET1) $(TARGET2)
+
+$(TARGET2): krlLauncher.c
+	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS2) -lkernel32 -luser32 -lshell32
 
 $(TARGET1): $(OBJECTS1)
 	$(CC) $(LDFLAGS) -o $@ $^ $(DEF1) -lkernel32 -luser32
@@ -19,4 +26,4 @@ $(TARGET1): $(OBJECTS1)
 	$(CC) $(CFLAGS) -c $<
 
 clean:
-	rm -f $(OBJECTS1) $(TARGET1)
+	rm -f $(OBJECTS1) $(TARGET1) $(TARGET2)

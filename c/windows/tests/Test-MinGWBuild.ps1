@@ -14,7 +14,7 @@ $makePath=(Get-Command $Make -CommandType Application -ErrorAction Stop).Source
 $objdumpPath=(Get-Command $Objdump -CommandType Application -ErrorAction Stop).Source
 [IO.Directory]::CreateDirectory($work)|Out-Null
 [IO.File]::WriteAllText((Join-Path $work '.generated-by-mingw-guard'),'Generated isolated build of the production Windows Makefile.')
-foreach($name in @('Makefile','zbNative.c','zbNative.def','runtime_guard.h')) {
+foreach($name in @('Makefile','zbNative.c','zbNative.def','runtime_guard.h','krlLauncher.c')) {
     Copy-Item -LiteralPath (Join-Path $source $name) -Destination (Join-Path $work $name) -Force
 }
 $previousPath=$env:PATH
