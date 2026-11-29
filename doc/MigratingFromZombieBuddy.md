@@ -77,15 +77,15 @@ Preloaded mods need `javaPreload=true` in `mod.info` and `KRL-Preload: true` in 
 | `ZombieBuddy.Events` | `KRLZomBud.Events` |
 | `ZombieBuddy.Watermark` | `KRLZomBud.Watermark` |
 | `ZombieBuddy.Patches.GameLoadingState` | `KRLZomBud.Patches.GameLoadingState` |
-| `ZombieBuddy.LogOverlay` (experimental) | `KRLZomBud.LogOverlay` |
-| `ZombieBuddy.Watches` (experimental) | `KRLZomBud.Watches` |
-| `ZombieBuddy.EventLog` (experimental) | `KRLZomBud.EventLog` |
-| `ZombieBuddy.PacketLog` (experimental) | `KRLZomBud.PacketLog` |
+| `ZombieBuddy.LogOverlay` (experimental) | `KRLZomBud.LogOverlay` (KRL DevTools mod) |
+| `ZombieBuddy.Watches` (experimental) | `KRLZomBud.Watches` (KRL DevTools mod) |
+| `ZombieBuddy.EventLog` (experimental) | `KRLZomBud.EventLog` (KRL DevTools mod) |
+| `ZombieBuddy.PacketLog` (experimental) | `KRLZomBud.PacketLog` (KRL DevTools mod) |
 | translation keys `UI_ZB_*` | `UI_KRL_*` |
 
 A Lua check such as `if ZombieBuddy then` becomes `if KRLZomBud then`. The methods on these tables are unchanged.
 The experimental debug globals (`zbinspect`, `zbmethods`, `zbgrep`, `zbmap` and the others in
-[DevDebugFunctions.md](DevDebugFunctions.md)) keep their names. The Mod Options id stays `ZombieBuddy` so saved option
+[DevDebugFunctions.md](DevDebugFunctions.md)) keep their names; they come with the KRL DevTools mod now. The Mod Options id stays `ZombieBuddy` so saved option
 values carry over.
 
 ### Config directory, environment and launch options
@@ -97,7 +97,8 @@ These affect players and tooling, not mod code.
 | `~/.zombie_buddy` (config, approvals, caches) | `~/.krl_zombud` |
 | `ZB_VERBOSITY` environment variable | `KRL_VERBOSITY` |
 | `-Dzb.<arg>=...` with `prop_prefix=zb` (the documented example) | `-Dkrl.<arg>=...` with `prop_prefix=krl` (or a bare `prop_prefix`) |
-| `zbLuaAPI.txt` port file (experimental HTTP API) | `krlLuaAPI.txt` |
+| `zbLuaAPI.txt` port file (experimental HTTP API) | `krlLuaAPI.txt` (KRL DevTools mod) |
+| `experimental` agent option | the KRL DevTools mod plus `devtools=true` |
 
 On the first start without `config_dir`, if `~/.krl_zombud` doesn't exist and `~/.zombie_buddy` does, KRL ZomBud
 copies the old directory over, so approval decisions, trusted authors and preload settings carry over. The old
@@ -114,6 +115,15 @@ your own namespace (`"MyMod"`). KRL ZomBud doesn't create a `ZombieBuddy` global
 
 - **2.x annotation compatibility.** ZombieBuddy 3.x rewrote references to the 2.x `me.zed_0xff.zombie_buddy.Patch`
   when loading a jar. KRL ZomBud has no such step.
+- **Loader internals.** `Loader.getInstrumentation()`, `LoaderContext.instrumentation()`, `LoaderContext.argument()`,
+  `Agent.arguments()`, `Agent.getArgInt()` and `Agent.isExperimental()` are not public any more, and `Agent.configDir()`
+  is fixed at game start. A mod that used them fails with `IllegalAccessError` / `NoSuchMethodError`. Use `api.Env` for
+  the cache dir and client/server checks; `Instrumentation` and the arguments are only for the KRL DevTools mod, through
+  `api.DevAccess` (see [ModdingGuide.md](ModdingGuide.md#loader-internals-and-devaccess)).
+- **The `experimental` agent option and the bundled experimental patches.** They are the separate KRL DevTools mod
+  (mod id `KRLDevTools`) now; enable it and start with `devtools=true`. Its Java classes were renamed
+  (`zbUtils` → `KRLUtils`, `ZBEventLog` → `KRLEventLog`, `ZBPacketLog` → `KRLPacketLog`, package
+  `io.github.karl3uwu.zombud.devtools`); the Lua names below stay the same.
 
 ## Build
 

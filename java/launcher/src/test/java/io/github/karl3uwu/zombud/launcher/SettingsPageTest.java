@@ -65,6 +65,26 @@ class SettingsPageTest {
     }
 
     @Test
+    void devtoolsToggle_offByDefault_writesDevtoolsKey() throws Exception {
+        Path krlZombud = Files.createDirectories(tmp.resolve(".krl_zombud"));
+        Path config = krlZombud.resolve("config.json");
+        Files.writeString(config, "{\n  \"block_invalid_signatures\": true\n}\n");
+        HomeWindow home = window(krlZombud.resolve("mod_approvals.json"));
+        SwingUtilities.invokeAndWait(() -> home.preview("", true));
+        SettingsPage page = home.previewSettings();
+        assertEquals(SettingsPage.DEVTOOLS_LABEL, page.devtoolsCheckBox().getText());
+        assertFalse(page.devtoolsCheckBox().isSelected(), "off by default");
+
+        SwingUtilities.invokeAndWait(() -> page.devtoolsCheckBox().doClick());
+        LoaderConfig back = LoaderConfig.load(config);
+        assertTrue(back.devtools());
+        assertTrue(back.blockInvalidSignatures(), "the other setting is untouched");
+
+        SwingUtilities.invokeAndWait(() -> page.devtoolsCheckBox().doClick());
+        assertFalse(LoaderConfig.load(config).devtools());
+    }
+
+    @Test
     void unreadableConfig_disablesTheToggle_andKeepsTheFile() throws Exception {
         Path krlZombud = Files.createDirectories(tmp.resolve(".krl_zombud"));
         Path config = krlZombud.resolve("config.json");
@@ -72,6 +92,7 @@ class SettingsPageTest {
         HomeWindow home = window(krlZombud.resolve("mod_approvals.json"));
         SwingUtilities.invokeAndWait(() -> home.preview("", true));
         assertFalse(home.previewSettings().blockInvalidCheckBox().isEnabled());
+        assertFalse(home.previewSettings().devtoolsCheckBox().isEnabled());
         assertTrue(home.previewSettings().statusText().startsWith("Can't change settings"));
         assertEquals("{ broken", Files.readString(config));
     }

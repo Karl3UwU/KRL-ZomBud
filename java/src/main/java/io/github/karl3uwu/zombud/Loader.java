@@ -47,7 +47,8 @@ public class Loader {
             .toList();
     }
 
-    public static Instrumentation getInstrumentation() {
+    /** Package-private: mods get the handle only through {@link io.github.karl3uwu.zombud.api.DevAccess}. */
+    static Instrumentation getInstrumentation() {
         return LoaderContext.current().instrumentation;
     }
 

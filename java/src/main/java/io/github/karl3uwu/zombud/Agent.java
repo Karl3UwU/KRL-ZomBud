@@ -7,6 +7,7 @@ import io.github.karl3uwu.zombud.api.Exposer;
 import java.lang.instrument.Instrumentation;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -17,10 +18,16 @@ import io.github.karl3uwu.zombud.frontend.ModApprovalFrontends;
 import zombie.core.Core;
 
 public class Agent {
-    /** Agent arguments of the current run (see {@link LoaderContext#arguments}). */
-    public static Map<String, String> arguments() {
-        return LoaderContext.current().arguments;
+    /**
+     * Agent arguments of the current run (see {@link LoaderContext#arguments}), read-only. Package-private: mods
+     * read them only through {@link io.github.karl3uwu.zombud.api.DevAccess} (KRL DevTools).
+     */
+    static Map<String, String> arguments() {
+        return Collections.unmodifiableMap(LoaderContext.current().arguments);
     }
+
+    /** Agent option that turns on {@link io.github.karl3uwu.zombud.api.DevAccess} (also {@code config.json}). */
+    static final String ARG_DEVTOOLS = "devtools";
 
     private static final AtomicBoolean initialized = new AtomicBoolean(false);
     private static final ClassLoader _systemLoader = ClassLoader.getSystemClassLoader();
@@ -70,6 +77,8 @@ public class Agent {
         if (Utils.isBlank(arguments.get("config_dir"))) {
             ConfigDirMigration.migrate(ConfigDirMigration.legacyDefaultDir(), ConfigDirMigration.defaultDir());
         }
+        // Fix the config dir now: config, approvals and author keys are always read from here in this run.
+        Logger.debug("config dir: " + ctx.configDir());
 
         // KRL_VERBOSITY (read once by Logger) overrides the verbosity argument; both set the Logger level.
         Integer envLevel = Logger.envLevel();
@@ -110,8 +119,8 @@ public class Agent {
         Exposer.exposeAnnotatedClasses(ZomBud.class.getPackage().getName());
 
         JarLoader.loadResourceJar(JarLoader.BUNDLED_PATCHES_JAR, basePkg + ".patches", Loader.Phase.PREMAIN);
-        if (isExperimental()) {
-            JarLoader.loadResourceJar(JarLoader.BUNDLED_EXPERIMENTAL_JAR, basePkg + ".patches.experimental", Loader.Phase.PREMAIN);
+        if (arguments.containsKey("experimental")) {
+            Logger.warn(EXPERIMENTAL_MOVED);
         }
 
         if( arguments.containsKey("patches_jar")) {
@@ -159,6 +168,12 @@ public class Agent {
         ctx.blockInvalidSignatures = Boolean.parseBoolean(arguments.getOrDefault("block_invalid_signatures", "false"))
             || ctx.config.block_invalid_signatures();
         Logger.info("block_invalid_signatures=" + ctx.blockInvalidSignatures);
+        // DevAccess (Instrumentation and the arguments for the KRL DevTools mod): off unless asked for.
+        ctx.devtoolsEnabled = Boolean.parseBoolean(arguments.getOrDefault(ARG_DEVTOOLS, "false"))
+            || ctx.config.devtools();
+        if (ctx.devtoolsEnabled) {
+            Logger.info("devtools=true: the " + DevAccessGate.DEVTOOLS_MOD_ID + " mod may use DevAccess");
+        }
         Logger.info("Agent installed.");
 
         Logger.debug("system classloader: " + _systemLoader);
@@ -196,23 +211,22 @@ public class Agent {
         return classes;
     }
 
-    public static boolean isExperimental() {
-        return arguments().containsKey("experimental");
-    }
+    /** Logged when the removed {@code experimental} option is given. */
+    static final String EXPERIMENTAL_MOVED = "The 'experimental' option no longer does anything: the experimental "
+        + "developer tools moved to the separate KRL DevTools mod (mod id " + DevAccessGate.DEVTOOLS_MOD_ID + "). "
+        + "Enable that mod and start the game with devtools=true (or set \"devtools\": true in config.json). "
+        + "See doc/CommandLine.md.";
 
-    public static int getArgInt(String key, int defaultVal) {
+    static int getArgInt(String key, int defaultVal) {
         String v = arguments().get(key);
         if (v == null) return defaultVal;
         try { return Integer.parseInt(v.trim()); }
         catch (NumberFormatException e) { return defaultVal; }
     }
 
+    /** The config directory of this run, fixed at premain (see {@link LoaderContext#configDir()}). */
     public static Path configDir() {
-        String configured = arguments().get("config_dir");
-        if (configured != null && !configured.trim().isEmpty()) {
-            return Path.of(configured.trim());
-        }
-        return ConfigDirMigration.defaultDir();
+        return LoaderContext.current().configDir();
     }
 
     /** Called from Callbacks when exit_after_game_init was requested. */

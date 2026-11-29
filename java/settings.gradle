@@ -4,4 +4,5 @@ plugins {
 }
 
 // The launcher (Steam's %command% wrapper UI). Builds and tests without the game jar.
-include 'core', 'launcher'
+// devtools: the KRL DevTools mod (the former experimental patches), built against the agent and the game.
+include 'core', 'launcher', 'devtools'

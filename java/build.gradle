@@ -40,6 +40,8 @@ def GAME_CLASSPATH = []
 if (rawGameClasspath) {
     GAME_CLASSPATH = rawGameClasspath.split(',').collect { path -> file(path.trim()) }
 }
+// Shared with the devtools subproject (java/devtools), which compiles against the game too.
+ext.gameClasspath = GAME_CLASSPATH
 
 // Read version from VERSION file
 def version = file('VERSION').text.trim()
@@ -168,18 +170,9 @@ sourceSets {
         java {
             srcDirs = ['src/main/java/io/github/karl3uwu/zombud/patches']
             include '**/*.java'
-            exclude 'experimental/**'
         }
         compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
         runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath
-    }
-    experimental {
-        java {
-            srcDirs = ['src/main/java/io/github/karl3uwu/zombud/patches/experimental']
-            include '**/*.java'
-        }
-        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath + patches.output
-        runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath + patches.output
     }
     test {
         java {
@@ -322,11 +315,6 @@ compilePatchesJava {
     options.annotationProcessorPath = files(sourceSets.main.output)
 }
 
-compileExperimentalJava {
-    dependsOn compileJava, compilePatchesJava
-    options.annotationProcessorPath = files(sourceSets.main.output)
-}
-
 // Helper to recursively check for .class files
 def hasClassFiles(File dir) {
     if (!dir.exists() || !dir.isDirectory()) {
@@ -416,27 +404,16 @@ task patchesJar(type: com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
     relocate 'com.google.gson', 'io.github.karl3uwu.zombud.shaded.gson'
 }
 
-task experimentalJar(type: com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar) {
-    archiveBaseName.set("experimental")
-    configurations = []
-    from sourceSets.experimental.output
-    dependsOn compileExperimentalJava
-    relocate 'com.google.gson', 'io.github.karl3uwu.zombud.shaded.gson'
-}
-
+// The former "experimental" dev tools are the separate KRL DevTools mod now: java/devtools (:devtools:devtoolsMod).
 shadowJar {
-    dependsOn patchesJar, experimentalJar
+    dependsOn patchesJar
     from(patchesJar.archiveFile) {
         rename { 'patches.jar' }
-    }
-    from(experimentalJar.archiveFile) {
-        rename { 'experimental.jar' }
     }
 }
 
 tasks.named("build") {
     dependsOn patchesJar
-    dependsOn experimentalJar
 }
 
 // Create JAR for testpatches source set (contains patch classes)

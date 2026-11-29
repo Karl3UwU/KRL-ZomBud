@@ -1,0 +1,89 @@
+// KRL DevTools: the former "experimental" patches (Lua HTTP API, Watches, log overlay, debug globals, event and packet
+// logs) as their own Java mod (mod id KRLDevTools), so they are no longer in KRLZomBud.jar.
+// Compiles against the agent's classes and the game, both compile-only (provided at runtime). Build the mod folder
+// with `gradlew :devtools:devtoolsMod` -> java/devtools/build/mod/KRLDevTools (copy it into Zomboid/mods).
+plugins {
+    id 'java'
+    id 'com.gradleup.shadow'
+}
+
+evaluationDependsOn(':')
+
+def DEFAULT_JVM = 25
+def MOD_ID = 'KRLDevTools'
+def version = rootProject.file('VERSION').text.trim()
+
+repositories {
+    mavenCentral()
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of((project.findProperty('javaVersion') ?: DEFAULT_JVM).toInteger())
+    }
+}
+
+def agentMain = rootProject.sourceSets.main.output
+
+dependencies {
+    // the agent (public API in io.github.karl3uwu.zombud.api) and what it bundles; all provided by KRLZomBud.jar
+    compileOnly agentMain
+    compileOnly 'net.bytebuddy:byte-buddy:1.18.14'
+    compileOnly 'com.google.code.gson:gson:2.14.0'
+    compileOnly files(rootProject.ext.gameClasspath)
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.compilerArgs << '-Xlint:-deprecation' << '-Xlint:-removal'
+    // the agent's @Patch checker (PatchAnnotationProcessor) validates the patches at compile time
+    options.annotationProcessorPath = files(agentMain)
+}
+
+// compileJava needs the game jar, like the agent's
+compileJava.doFirst {
+    if (rootProject.ext.gameClasspath.isEmpty()) {
+        throw new GradleException("KRL DevTools needs the game classpath: -PpzDir=<game install dir> (or env PZ_DIR)")
+    }
+}
+
+// The plain jar would point at com.google.gson; KRLZomBud.jar has Gson relocated, so the mod jar is relocated the
+// same way (nothing is bundled: configurations = []).
+jar {
+    archiveClassifier.set('plain')
+}
+
+shadowJar {
+    archiveFileName = "${MOD_ID}.jar"
+    configurations = []
+    relocate 'com.google.gson', 'io.github.karl3uwu.zombud.shaded.gson'
+    from(rootProject.file('..')) {
+        include 'LICENSE.txt', 'NOTICE'
+        into 'META-INF'
+    }
+    manifest {
+        attributes('Implementation-Title': 'KRL DevTools', 'Implementation-Version': version)
+    }
+}
+
+// The mod folder: ../devtools (repo root) holds mod.info and the Lua side; the jar goes to 42/media/java,
+// where 42/mod.info's javaJarFile points.
+def modDir = layout.buildDirectory.dir("mod/${MOD_ID}")
+tasks.register('devtoolsMod', Sync) {
+    description = 'Assembles the KRL DevTools mod folder (build/mod/KRLDevTools)'
+    group = 'build'
+    dependsOn shadowJar
+    from(rootProject.file('../devtools'))
+    from(shadowJar.archiveFile) {
+        into '42/media/java'
+    }
+    into modDir
+    doLast {
+        // Build 42 expects a common/ folder next to the version folder, even an empty one
+        modDir.get().dir('common').asFile.mkdirs()
+        logger.lifecycle("[KRL] KRL DevTools mod folder: ${modDir.get().asFile}")
+    }
+}
+
+tasks.named('assemble') {
+    dependsOn 'devtoolsMod'
+}

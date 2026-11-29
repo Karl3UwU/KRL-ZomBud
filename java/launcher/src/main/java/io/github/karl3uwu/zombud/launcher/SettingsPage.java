@@ -24,9 +24,14 @@ final class SettingsPage extends Widgets.ScrollablePanel {
     static final String BLOCK_INVALID_LABEL = "Hard-block mods with an invalid signature";
     static final String BLOCK_INVALID_HELP = "For people who worry about accepting one by mistake: a Java mod whose "
         + "signature does not match is always blocked, with no \"Load anyway as unsigned\" choice in the game.";
+    static final String DEVTOOLS_LABEL = "Allow the KRL DevTools mod developer access";
+    static final String DEVTOOLS_HELP = "For mod developers. Lets the KRL DevTools mod (if you enable it) use the "
+        + "loader's Instrumentation and read its start options, for Watches and the Lua HTTP API. No other mod gets "
+        + "this access. Leave it off if you don't use KRL DevTools.";
 
     private final Path configFile;
     private final JCheckBox blockInvalid = new JCheckBox(BLOCK_INVALID_LABEL);
+    private final JCheckBox devtools = new JCheckBox(DEVTOOLS_LABEL);
     private final JLabel status = new JLabel(" ");
 
     SettingsPage(Path configFile) {
@@ -38,6 +43,10 @@ final class SettingsPage extends Widgets.ScrollablePanel {
         add(Widgets.section("Java mod security", null));
         add(Box.createVerticalStrut(10));
         add(row(blockInvalid, BLOCK_INVALID_HELP));
+        add(Box.createVerticalStrut(18));
+        add(Widgets.section("Developer", null));
+        add(Box.createVerticalStrut(10));
+        add(row(devtools, DEVTOOLS_HELP));
         add(Box.createVerticalStrut(10));
         status.setFont(Theme.font(status, Font.PLAIN, 12f));
         status.setForeground(Theme.MUTED);
@@ -45,12 +54,18 @@ final class SettingsPage extends Widgets.ScrollablePanel {
         add(status);
         add(Box.createVerticalGlue());
 
-        blockInvalid.setName("block-invalid-signatures");
-        blockInvalid.setOpaque(false);
-        blockInvalid.setForeground(Theme.BONE);
-        blockInvalid.setFont(Theme.font(blockInvalid, Font.BOLD, 14f));
+        style(blockInvalid, "block-invalid-signatures");
+        style(devtools, "devtools");
         reload();
-        blockInvalid.addActionListener(e -> save(blockInvalid.isSelected()));
+        blockInvalid.addActionListener(e -> saveBlockInvalid(blockInvalid.isSelected()));
+        devtools.addActionListener(e -> saveDevtools(devtools.isSelected()));
+    }
+
+    private static void style(JCheckBox box, String name) {
+        box.setName(name);
+        box.setOpaque(false);
+        box.setForeground(Theme.BONE);
+        box.setFont(Theme.font(box, Font.BOLD, 14f));
     }
 
     /** A setting: the control, and a line under it saying what it does. */
@@ -72,25 +87,39 @@ final class SettingsPage extends Widgets.ScrollablePanel {
     /** Reads the file again; an unreadable file turns the control off (it is never overwritten). */
     void reload() {
         try {
-            blockInvalid.setSelected(LoaderConfig.load(configFile).blockInvalidSignatures());
+            LoaderConfig c = LoaderConfig.load(configFile);
+            blockInvalid.setSelected(c.blockInvalidSignatures());
+            devtools.setSelected(c.devtools());
             blockInvalid.setEnabled(true);
+            devtools.setEnabled(true);
             showStatus("Saved in " + configFile + ". Applies from the next game start.", false);
         } catch (IOException e) {
             blockInvalid.setEnabled(false);
+            devtools.setEnabled(false);
             showStatus("Can't change settings: " + e.getMessage(), true);
         }
     }
 
-    private void save(boolean value) {
+    private void saveBlockInvalid(boolean value) {
+        save(blockInvalid, value, c -> c.setBlockInvalidSignatures(value),
+            value ? "Mods with an invalid signature are now always blocked."
+                : "Mods with an invalid signature are now shown in the approval dialog, denied by default.");
+    }
+
+    private void saveDevtools(boolean value) {
+        save(devtools, value, c -> c.setDevtools(value),
+            value ? "KRL DevTools may use developer access from the next game start."
+                : "Developer access is off from the next game start.");
+    }
+
+    private void save(JCheckBox box, boolean value, java.util.function.Consumer<LoaderConfig> change, String done) {
         try {
             LoaderConfig c = LoaderConfig.load(configFile);
-            c.setBlockInvalidSignatures(value);
+            change.accept(c);
             c.save();
-            showStatus((value ? "Mods with an invalid signature are now always blocked."
-                : "Mods with an invalid signature are now shown in the approval dialog, denied by default.")
-                + " Saved in " + configFile + ".", false);
+            showStatus(done + " Saved in " + configFile + ".", false);
         } catch (IOException e) {
-            blockInvalid.setSelected(!value);
+            box.setSelected(!value);
             showStatus("Could not save: " + e.getMessage(), true);
         }
     }
@@ -102,6 +131,10 @@ final class SettingsPage extends Widgets.ScrollablePanel {
 
     JCheckBox blockInvalidCheckBox() {
         return blockInvalid;
+    }
+
+    JCheckBox devtoolsCheckBox() {
+        return devtools;
     }
 
     String statusText() {

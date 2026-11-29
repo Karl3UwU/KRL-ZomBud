@@ -1,31 +1,5 @@
 local hasShownNotification = false
 
-if KRLZomBud and KRLZomBud.LogOverlay then
-    KRLZomBud.LogOverlay.addFilter("[CleanUI] Skipping invalid")
-    KRLZomBud.LogOverlay.addFilter("\" overrides ")
-    KRLZomBud.LogOverlay.addFilter("action was null")
-    KRLZomBud.LogOverlay.addFilter("ATA2Tuning")
-    KRLZomBud.LogOverlay.addFilter("can't find map objects file")
-    KRLZomBud.LogOverlay.addFilter("can't find mod.info in mod dir")
-    KRLZomBud.LogOverlay.addFilter("feedingTrough")
-    KRLZomBud.LogOverlay.addFilter("fmod: FMOD")
-    KRLZomBud.LogOverlay.addFilter("ignoring invalid ItemPicker")
-    KRLZomBud.LogOverlay.addFilter("IngameState.")
-    KRLZomBud.LogOverlay.addFilter("ISExpBar")
-    KRLZomBud.LogOverlay.addFilter("MainScreenState.")
-    KRLZomBud.LogOverlay.addFilter("no room or building")
-    KRLZomBud.LogOverlay.addFilter("no such mesh")
-    KRLZomBud.LogOverlay.addFilter("no such sound")
-    KRLZomBud.LogOverlay.addFilter("no such texture")
-    KRLZomBud.LogOverlay.addFilter("not found in ZONE_MAP")
-    KRLZomBud.LogOverlay.addFilter("OreVein")
-    KRLZomBud.LogOverlay.addFilter("recursive require")
-    KRLZomBud.LogOverlay.addFilter("require(\"")
-    KRLZomBud.LogOverlay.addFilter("setGameSpeed")
-    KRLZomBud.LogOverlay.addFilter("skinningData is null")
-    KRLZomBud.LogOverlay.addFilter("TraitZ ")
-end
-
 local function checkKRLZomBudInstallation()
     -- Only check once
     if hasShownNotification then
