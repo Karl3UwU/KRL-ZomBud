@@ -198,9 +198,11 @@ public final class Resolver {
                 name + " was made for ZombieBuddy, not KRL ZomBud: its Java part won't load (its Lua part still does). The mod's author needs to update it."));
             return;
         }
-        ModInfo.JarEntry jar = info.jarFor(loaderVersion);
+        // the launcher starts the client: like the agent there, server-only jars (media/java/server/) don't count
+        if (!info.hasJarFor(false)) return;
+        ModInfo.JarEntry jar = info.jarFor(loaderVersion, false);
         if (jar == null) {
-            ModInfo.JarEntry first = info.jars().get(0);
+            ModInfo.JarEntry first = info.jars().stream().filter(j -> j.runsOn(false)).findFirst().orElseThrow();
             boolean tooOld = first.krlMin() != null && Version.compare(loaderVersion, first.krlMin()) < 0;
             ps.add(tooOld
                 ? new Problem(m.id(), Kind.NEEDS_NEWER_LOADER, Severity.WARNING,

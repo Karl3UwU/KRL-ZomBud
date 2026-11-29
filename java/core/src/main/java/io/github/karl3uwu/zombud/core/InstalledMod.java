@@ -18,12 +18,7 @@ public record InstalledMod(String id, ModInfo info, Path folder, Path dir, Path 
 
     /** Where a {@code javaJarFile} path points: next to the chosen mod.info, else in common (as the loader looks). */
     public Path jarPath(ModInfo.JarEntry jar) {
-        Path p = dir.resolve(jar.path()).normalize();
-        if (!Files.isRegularFile(p) && commonDir != null) {
-            Path c = commonDir.resolve(jar.path()).normalize();
-            if (Files.isRegularFile(c)) return c;
-        }
-        return p;
+        return ModScanner.resolveJar(dir, commonDir, jar.path());
     }
 
     /**

@@ -194,12 +194,9 @@ final class ModListLoader {
                      && (r.getMethodHandle(String.class, "getCommonDir")  != null);
             }
 
+            // B42: the mod.info the game uses (version folder, else common), the jar there or in common (krl-core)
             JavaModInfo jModInfo = isB42
-                ? Utils.firstNonNull(
-                        () -> JavaModInfo.parse( mod.getVersionDir() ),
-                        () -> JavaModInfo.parse( mod.getCommonDir() ),
-                        () -> JavaModInfo.parseMerged( mod.getCommonDir(), mod.getVersionDir() )
-                        )
+                ? JavaModInfo.parseB42(mod.getVersionDir(), mod.getCommonDir())
                 : JavaModInfo.parse(mod.getDir()); // B41
 
             if (jModInfo != null) {
