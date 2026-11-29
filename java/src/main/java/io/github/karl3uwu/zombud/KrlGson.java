@@ -14,9 +14,9 @@ import java.util.function.LongFunction;
 import java.util.function.ToLongFunction;
 
 /** Shared Gson configuration for on-disk and IPC JSON. */
-public final class ZBGson {
+public final class KrlGson {
 
-    private ZBGson() {}
+    private KrlGson() {}
 
     private static final TypeAdapter<Path> PATH_ADAPTER = new TypeAdapter<>() {
         @Override

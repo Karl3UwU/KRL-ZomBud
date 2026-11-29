@@ -26,6 +26,9 @@ import com.google.gson.annotations.SerializedName;
  *       "time": "2026-04-01T12:34:56Z",
  *       "author_id": 76561198043849998
  *     }
+ *     // "load_as_unsigned": true marks an allow the user gave explicitly to a jar whose .zbs signature was
+ *     // invalid ("load anyway as unsigned"). Only such an entry lets an invalid-signature jar load; a plain
+ *     // allow of the same hash (no key, or false) does not. Omitted for normal decisions.
  *   ]
  * }
  */
@@ -66,7 +69,15 @@ public final class ModApprovalsStore {
         @SerializedName("author_id")
         public SteamID64 authorId;
 
+        /** true: explicit "load anyway as unsigned" allow of a jar with an invalid signature; null otherwise. */
+        @SerializedName("load_as_unsigned")
+        public Boolean loadAsUnsigned;
+
         public ModEntry() {}
+
+        public boolean isLoadAsUnsigned() {
+            return decision && Boolean.TRUE.equals(loadAsUnsigned);
+        }
 
         public ModEntry(String id, WorkshopItemID workshopId, String jarHash, boolean decision, String time, SteamID64 authorId) {
             this.id = id != null ? id : "";
@@ -85,12 +96,13 @@ public final class ModApprovalsStore {
                 && Objects.equals(id, other.id)
                 && Objects.equals(workshopId, other.workshopId)
                 && Objects.equals(jarHash, other.jarHash)
-                && Objects.equals(authorId, other.authorId);
+                && Objects.equals(authorId, other.authorId)
+                && isLoadAsUnsigned() == other.isLoadAsUnsigned();
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(id, workshopId, jarHash, decision, authorId);
+            return Objects.hash(id, workshopId, jarHash, decision, authorId, isLoadAsUnsigned());
         }
     }
 
@@ -110,7 +122,7 @@ public final class ModApprovalsStore {
             if (Files.exists(jp)) {
                 String json = Files.readString(jp, StandardCharsets.UTF_8);
                 if (json != null && !json.trim().isEmpty()) {
-                    FileData loaded = ZBGson.PRETTY.fromJson(json, FileData.class);
+                    FileData loaded = KrlGson.PRETTY.fromJson(json, FileData.class);
                     if (loaded != null) {
                         data = loaded;
                         if (data.mods == null) data.mods = new ArrayList<>();
@@ -132,7 +144,7 @@ public final class ModApprovalsStore {
         try {
             Path jp = jsonPath();
             Files.createDirectories(jp.getParent());
-            Utils.writeFileAtomic(jp, ZBGson.PRETTY.toJson(data), StandardCharsets.UTF_8);
+            Utils.writeFileAtomic(jp, KrlGson.PRETTY.toJson(data), StandardCharsets.UTF_8);
             Logger.info("Java mod approvals written to " + jp + ": " + data.mods.size() + " mod(s)");
         } catch (Exception e) {
             Logger.error("Could not save Java mod approvals: " + e);

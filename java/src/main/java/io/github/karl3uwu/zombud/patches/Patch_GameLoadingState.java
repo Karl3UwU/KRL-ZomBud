@@ -39,12 +39,14 @@ public class Patch_GameLoadingState {
     }
 
     // -------------------------------------------------------------------------
-    // Skip DebugLog.log() calls while inside exit() and suppression is enabled.
-    // Matches both log(String) and log(DebugType, String) overloads — only the
-    // former is called from exit(), so the extra coverage is harmless.
+    // Skip DebugLog.log(String) calls while inside exit() and suppression is enabled.
+    // Only log(String) is called from exit(), so the descriptor pins that overload.
+    //
+    // _suppress and _in_exit stay public: this advice is inlined into the game's
+    // DebugLog and GameLoadingState, which read them directly.
     // -------------------------------------------------------------------------
 
-    @Patch(className = "zombie.debug.DebugLog", methodName = "log")
+    @Patch(className = "zombie.debug.DebugLog", methodName = "log", descriptor = "(Ljava/lang/String;)V")
     public static class Patch_log {
         @Patch.OnEnter(skipOn = true)
         public static boolean enter() {

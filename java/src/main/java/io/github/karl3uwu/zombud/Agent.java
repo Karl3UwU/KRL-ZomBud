@@ -71,7 +71,13 @@ public class Agent {
             ConfigDirMigration.migrate(ConfigDirMigration.legacyDefaultDir(), ConfigDirMigration.defaultDir());
         }
 
-        if( arguments.containsKey("verbosity")) {
+        // KRL_VERBOSITY (read once by Logger) overrides the verbosity argument; both set the Logger level.
+        Integer envLevel = Logger.envLevel();
+        if (envLevel != null) {
+            ctx.verbosity = envLevel;
+            Logger.setLevel(ctx.verbosity);
+            Logger.info("set Loader verbosity to " + ctx.verbosity + " from " + ModIdentity.ENV_VERBOSITY + " environment variable");
+        } else if (arguments.containsKey("verbosity")) {
             try {
                 ctx.verbosity = Integer.parseInt(arguments.get("verbosity"));
                 Logger.setLevel(ctx.verbosity);
@@ -81,37 +87,31 @@ public class Agent {
             }
         }
 
+        // Shift held while the display is created forces the Java mod approval dialog. Registered here, before the
+        // bundled and other patch jars load, so it runs first (it used to be in Loader's static initializer, which
+        // ran at the setPolicy call just below).
+        Callbacks.onDisplayCreate.register(ModApprovals::checkShiftKey);
+
         // Java mod loading policy for unknown/changed JARs.
         // Values: prompt (default), deny-new, allow-all
         // Always lock, even if no arg was passed, so a later-loading Java mod
-        // can't be the first to call Loader.setPolicy().
-        Loader.setPolicy(arguments.getOrDefault("policy", "prompt"));
+        // can't be the first to call ModApprovals.setPolicy().
+        ModApprovals.setPolicy(arguments.getOrDefault("policy", "prompt"));
 
         // When false, a missing .zbs sidecar is treated like an invalid signature (except policy=allow-all skips ZBS).
         ctx.allowUnsignedMods = Boolean.parseBoolean(arguments.getOrDefault("allow_unsigned_mods", "true"));
         Logger.info("allow_unsigned_mods=" + ctx.allowUnsignedMods);
 
         // Java mod UI: auto (default), swing (Swing batch + TinyFD per-mod), tinyfd, console (stdin/headless).
-        Loader.configureApprovalFrontend(arguments.getOrDefault("frontend", ModApprovalFrontends.ARG_AUTO));
-
-        // KRL_VERBOSITY environment variable overrides the command-line value (Logger warns about ZB_VERBOSITY)
-        String envVerbosity = System.getenv(ModIdentity.ENV_VERBOSITY);
-        if (!Utils.isBlank(envVerbosity)) {
-            try {
-                ctx.verbosity = Integer.parseInt(envVerbosity);
-                Logger.info("set Loader verbosity to " + ctx.verbosity + " from " + ModIdentity.ENV_VERBOSITY + " environment variable");
-            } catch (NumberFormatException e) {
-                Logger.error("invalid " + ModIdentity.ENV_VERBOSITY + " value: " + envVerbosity);
-            }
-        }
+        ModApprovals.configureApprovalFrontend(arguments.getOrDefault("frontend", ModApprovalFrontends.ARG_AUTO));
 
         String basePkg = Agent.class.getPackage().getName();
         Exposer.exposeAnnotatedClasses(basePkg);
         Exposer.exposeAnnotatedClasses(ZomBud.class.getPackage().getName());
 
-        Loader.loadResourceJar(Loader.BUNDLED_PATCHES_JAR, basePkg + ".patches", Loader.Phase.PREMAIN);
+        JarLoader.loadResourceJar(JarLoader.BUNDLED_PATCHES_JAR, basePkg + ".patches", Loader.Phase.PREMAIN);
         if (isExperimental()) {
-            Loader.loadResourceJar(Loader.BUNDLED_EXPERIMENTAL_JAR, basePkg + ".patches.experimental", Loader.Phase.PREMAIN);
+            JarLoader.loadResourceJar(JarLoader.BUNDLED_EXPERIMENTAL_JAR, basePkg + ".patches.experimental", Loader.Phase.PREMAIN);
         }
 
         if( arguments.containsKey("patches_jar")) {
@@ -138,7 +138,7 @@ public class Agent {
             }
 
             for (PatchesJarEntry entry : patchesJarEntries) {
-                Loader.loadJar(entry.jarPath, entry.packageName, null, Loader.Phase.PREMAIN);
+                JarLoader.loadJar(entry.jarPath, entry.packageName, null, Loader.Phase.PREMAIN);
             }
         }
         
@@ -154,6 +154,11 @@ public class Agent {
         }
 
         Loader.initConfig();
+        // Invalid .zbs signatures: hard-block (true) or allow an explicit "load anyway as unsigned" (false, default).
+        // The launcher's Settings page writes config.json; the agent argument can only make it stricter.
+        ctx.blockInvalidSignatures = Boolean.parseBoolean(arguments.getOrDefault("block_invalid_signatures", "false"))
+            || ctx.config.block_invalid_signatures();
+        Logger.info("block_invalid_signatures=" + ctx.blockInvalidSignatures);
         Logger.info("Agent installed.");
 
         Logger.debug("system classloader: " + _systemLoader);
@@ -162,7 +167,7 @@ public class Agent {
 
         // Session mode (launcher session file) replaces the preload list and the in-game Java loading path.
         if (!SessionLoader.premain(LoaderContext.current())) {
-            Loader.preloadMods();
+            PreloadMods.loadAll();
         }
         LoaderContext.current().patchReport().publish();
         Reflect.clearCaches();

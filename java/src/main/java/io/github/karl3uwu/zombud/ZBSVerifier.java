@@ -41,6 +41,9 @@ public final class ZBSVerifier {
 
     private ZBSVerifier() {}
 
+    /** UI/log notice for a signed jar whose signature could not be checked because of a network problem. */
+    static final String UNVERIFIED_NOTICE = "Signature could not be verified (offline / Steam rate limit).";
+
     /** Loader-facing ZBS check result, including policy/UI information. */
     record CheckResult(
         ModFlags flags,
@@ -54,6 +57,15 @@ public final class ZBSVerifier {
 
         static CheckResult unsignedAllowed(SteamID64 uploaderID) {
             return new CheckResult(new ModFlags(MF_VALID), null, uploaderID, "", null, null);
+        }
+
+        /**
+         * True when the jar is signed but the signature could not be checked because of a temporary network
+         * problem (offline, timeout, Steam HTTP 429). Such a jar is not hard-blocked: it goes through the normal
+         * approval flow instead (see {@link ModApprovals#zbsBlocked}).
+         */
+        boolean unverifiedTransient() {
+            return verification instanceof VerificationError ve && ve.transientFailure;
         }
 
         static CheckResult missingNotAllowed(SteamID64 uploaderID) {
@@ -108,6 +120,11 @@ public final class ZBSVerifier {
 
         if (valid) {
             return new CheckResult(new ModFlags(MF_VALID | MF_SIGNED), zbs.sid, uploaderID, notice, null, zbs);
+        } else if (zbs instanceof VerificationError ve && ve.transientFailure) {
+            Logger.warn("ZBS: signature could not be verified (offline / Steam rate limit) for " + jarPath
+                + "; not blocking it, the normal approval rules apply (" + ve.detailedMessage.trim() + ")");
+            return new CheckResult(new ModFlags(MF_SIGNED), zbs.sid, uploaderID,
+                UNVERIFIED_NOTICE + "\n" + ve.detailedMessage.trim(), null, zbs);
         } else {
             return new CheckResult(new ModFlags(MF_SIGNED), zbs.sid, uploaderID, notice, "invalid ZBS: " + zbs.detailedMessage, zbs);
         }
@@ -170,26 +187,50 @@ public final class ZBSVerifier {
                 return new InvalidSignature(sid, "Declared SteamID64 does not match Workshop item uploader.");
             }
         }
+        String canonical = "ZBS:" + sid.value() + ":" + jarSha256Hex.toLowerCase(Locale.ROOT);
+        byte[] msg = canonical.getBytes(StandardCharsets.UTF_8);
+
         List<String> pubHexes = knownJavaModZBSHexes(sid, knownAuthors);
-        String keySource = "known authors list";
-        if (pubHexes.isEmpty()) {
-            keySource = "Steam profile";
-            try {
-                pubHexes = fetchJavaModZBSHexesFromSteam(sid);
-            } catch (Exception e) {
-                return new VerificationError(sid, e.getMessage(), Collections.emptyList());
-            }
-            if (pubHexes.isEmpty()) {
-                return new VerificationError(
-                    sid,
-                    "Could not find JavaModZBS:<64 hex> on Steam profile — add it to your profile summary.",
-                    pubHexes
-                );
+        if (!pubHexes.isEmpty()) {
+            return verifyWithKeys(sid, sig, msg, pubHexes, "known authors list", false);
+        }
+
+        // Keys that verified a jar from this author before: lets signed mods load offline / under Steam 429.
+        List<String> cachedHexes = VerifiedAuthorKeys.get(sid);
+        if (!cachedHexes.isEmpty()) {
+            Verification cachedResult = verifyWithKeys(sid, sig, msg, cachedHexes, "verified key cache", false);
+            if (cachedResult instanceof ValidSignature) {
+                return cachedResult;
             }
         }
+
         try {
-            String canonical = "ZBS:" + sid.value() + ":" + jarSha256Hex.toLowerCase(Locale.ROOT);
-            byte[] msg = canonical.getBytes(StandardCharsets.UTF_8);
+            pubHexes = fetchJavaModZBSHexesFromSteam(sid);
+        } catch (Exception e) {
+            if (!cachedHexes.isEmpty()) {
+                // We hold a key known to be this author's, and the signature does not match it.
+                return new InvalidSignature(sid, "Invalid signature — JAR may have been tampered with "
+                    + "(does not match the author's previously verified key; Steam profile unavailable: "
+                    + e.getMessage() + ").", cachedHexes);
+            }
+            return new VerificationError(sid, "Could not load the author's key from Steam: " + e.getMessage(),
+                Collections.emptyList(), true);
+        }
+        if (pubHexes.isEmpty()) {
+            return new VerificationError(
+                sid,
+                "Could not find JavaModZBS:<64 hex> on Steam profile — add it to your profile summary.",
+                pubHexes
+            );
+        }
+        return verifyWithKeys(sid, sig, msg, pubHexes, "Steam profile", true);
+    }
+
+    /** Ed25519-verifies {@code msg} against each key; on success optionally records the key that matched. */
+    private static Verification verifyWithKeys(
+        SteamID64 sid, byte[] sig, byte[] msg, List<String> pubHexes, String keySource, boolean rememberKey
+    ) {
+        try {
             HexFormat hexFormat = HexFormat.of();
             for (String pubHex : pubHexes) {
                 byte[] pubRaw;
@@ -207,6 +248,9 @@ public final class ZBSVerifier {
                 signer.update(msg, 0, msg.length);
                 boolean ok = signer.verifySignature(sig);
                 if (ok) {
+                    if (rememberKey) {
+                        VerifiedAuthorKeys.remember(sid, pubHex);
+                    }
                     return new ValidSignature(sid, pubHexes);
                 }
             }
@@ -237,7 +281,7 @@ public final class ZBSVerifier {
     }
 
     private static List<String> fetchJavaModZBSHexesFromSteam(SteamID64 sid) throws IOException {
-        String url = SteamWorkshop.authorProfileUrl(sid);
+        String url = SteamWorkshop.profileFetchUrl(sid);
         String body = SteamWorkshop.getCachedBody(url, "");
         if (body == null) {
             HttpRequest req = HttpRequest.newBuilder()
@@ -248,7 +292,7 @@ public final class ZBSVerifier {
                 .build();
             HttpResponse<String> resp;
             try {
-                resp = SteamWorkshop.http().send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                resp = SteamWorkshop.sendWithRetry(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IOException("Interrupted while fetching Steam profile.", e);
@@ -364,12 +408,20 @@ public final class ZBSVerifier {
 
     /** Verification failed due to external/operational problems (Steam API/profile/key fetch, etc.). */
     public static final class VerificationError extends Verification {
+        /** True when the cause is temporary (network error, timeout, HTTP 429/5xx), not bad data. */
+        public final boolean transientFailure;
+
         public VerificationError(SteamID64 sid, String message) {
-            super(sid, "Could not verify signature.", message);
+            this(sid, message, Collections.emptyList(), false);
         }
 
         public VerificationError(SteamID64 sid, String message, List<String> profileKeys) {
+            this(sid, message, profileKeys, false);
+        }
+
+        public VerificationError(SteamID64 sid, String message, List<String> profileKeys, boolean transientFailure) {
             super(sid, "Could not verify signature.", message, profileKeys);
+            this.transientFailure = transientFailure;
         }
     }
 }

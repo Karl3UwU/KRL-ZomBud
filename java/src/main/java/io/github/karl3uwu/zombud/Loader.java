@@ -6,8 +6,6 @@ import java.lang.instrument.Instrumentation;
 import java.nio.file.Path;
 import java.util.List;
 
-import io.github.karl3uwu.zombud.api.Callbacks;
-
 /**
  * Entry points of the loader, kept stable for the agent, the bundled patches and Lua. The work happens in
  * {@link ModApprovals} (policy and approvals), {@link JarLoader} (transform and load a jar), {@link ModListLoader}
@@ -21,15 +19,11 @@ public class Loader {
         MAIN
     }
 
-    static final String BUNDLED_PATCHES_JAR = JarLoader.BUNDLED_PATCHES_JAR;
-    static final String BUNDLED_EXPERIMENTAL_JAR = JarLoader.BUNDLED_EXPERIMENTAL_JAR;
-
     /** {@link JavaModLoadState#reason} of a jar turned off by a failed required patch check. */
     public static final String STATUS_PATCH_FAILED = "PATCH_FAILED";
 
-    static {
-        Callbacks.onDisplayCreate.register(ModApprovals::checkShiftKey);
-    }
+    /** {@link JavaModLoadState#reason} of a jar that could not be loaded (see the log and the patch report). */
+    public static final String STATUS_LOAD_FAILED = "LOAD_FAILED";
 
     /**
      * Per-modId load/decision snapshot captured at loadMods() time so Lua
@@ -64,34 +58,6 @@ public class Loader {
         LoaderContext lc = LoaderContext.current();
         lc.config = Config.load();
         lc.configDirty = false;
-    }
-
-    static void setPolicy(String value) {
-        ModApprovals.setPolicy(value);
-    }
-
-    static String getPolicy() {
-        return ModApprovals.getPolicy();
-    }
-
-    static void configureApprovalFrontend(String value) {
-        ModApprovals.configureApprovalFrontend(value);
-    }
-
-    static void preloadMods() {
-        PreloadMods.loadAll();
-    }
-
-    static boolean loadJar(Path jarPath, String packageName, String approvedHash, Phase phase) {
-        return JarLoader.loadJar(jarPath, packageName, approvedHash, phase);
-    }
-
-    static boolean loadResourceJar(String resourceName, String packageName, Phase phase) {
-        return JarLoader.loadResourceJar(resourceName, packageName, phase);
-    }
-
-    static byte[] getTransformedClassBytes(String className) {
-        return JarLoader.getTransformedClassBytes(className);
     }
 
     // ---- game hooks (Patch_ZomboidFileSystem, Patch_GameWindow) ---------------------------------------------

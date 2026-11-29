@@ -55,10 +55,6 @@ public final class ShadowContext {
         return m_targetClassPublic;
     }
 
-    public boolean needsDefaultCtorAccess() {
-        return m_needsDefaultCtorAccess;
-    }
-
     public boolean needsInstanceFactory() {
         return !m_targetClassPublic || m_needsDefaultCtorAccess;
     }

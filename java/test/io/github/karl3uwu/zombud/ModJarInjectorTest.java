@@ -88,4 +88,42 @@ class ModJarInjectorTest {
         String implName = impl;
         assertDoesNotThrow(() -> Class.forName(implName, false, loader));
     }
+
+    @Test
+    void exposePatchesDefinesSubtypeHashedBeforeSupertype() throws Exception {
+        // exposePatchesInClassLoader also collects the classes in a HashMap; same trick as above,
+        // plus a superclass chain, so the unordered map is all but certain to define a subtype first.
+        String impl = null;
+        String api = null;
+        for (int i = 0; impl == null; i++) {
+            String a = "zbtest.expose.ZApi" + i;
+            String b = "zbtest.expose.AImpl" + i;
+            Map<String, Object> probe = new HashMap<>();
+            probe.put(a, 0);
+            probe.put(b, 0);
+            if (probe.keySet().iterator().next().equals(b)) {
+                impl = b;
+                api = a;
+            }
+        }
+        Map<String, byte[]> classes = new HashMap<>();
+        classes.put(api, classBytes(api, Opcodes.ACC_PUBLIC | Opcodes.ACC_INTERFACE | Opcodes.ACC_ABSTRACT, "java.lang.Object"));
+        classes.put(impl, classBytes(impl, Opcodes.ACC_PUBLIC, "java.lang.Object", api));
+        String prev = "java.lang.Object";
+        for (int i = 0; i < 8; i++) {
+            String name = "zbtest.expose.Chain" + i;
+            classes.put(name, classBytes(name, Opcodes.ACC_PUBLIC, prev));
+            prev = name;
+        }
+        String patch = "zbtest.expose.Patch_Target";
+        classes.put(patch, classBytes(patch, Opcodes.ACC_PUBLIC, prev, api));
+        TransformedJar jar = new TransformedJar(classes, Map.of(), List.of(patch), null, null);
+
+        ClassLoader target = new URLClassLoader(new URL[0], null);
+        ModJarInjector.exposePatchesInClassLoader(jar, target);
+        for (String name : classes.keySet()) {
+            assertEquals(name, target.loadClass(name).getName());
+        }
+        assertEquals(api, target.loadClass(patch).getInterfaces()[0].getName());
+    }
 }

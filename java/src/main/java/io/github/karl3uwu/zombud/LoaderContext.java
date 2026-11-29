@@ -89,6 +89,14 @@ public final class LoaderContext {
      */
     volatile boolean allowUnsignedMods = true;
 
+    /**
+     * When {@code true}, a jar with a genuinely invalid {@code .zbs} signature is always blocked. When {@code false}
+     * (default), it goes to the approval dialog with a strong warning and loads only after an explicit
+     * "load anyway as unsigned" choice for that exact SHA-256. Fixed at premain from the agent argument
+     * {@code block_invalid_signatures} and {@code config.json} (either one set to true blocks).
+     */
+    volatile boolean blockInvalidSignatures = false;
+
     /** Set by holding Shift during game load; reset after one approval batch. */
     volatile boolean forceApprovalDialog = false;
 
@@ -196,10 +204,6 @@ public final class LoaderContext {
 
     public String argument(String key) {
         return key == null ? null : arguments.get(key);
-    }
-
-    public boolean hasArgument(String key) {
-        return key != null && arguments.containsKey(key);
     }
 
     public int verbosity() {

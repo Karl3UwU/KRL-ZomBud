@@ -98,21 +98,17 @@ final class PreloadMods {
         }
         if (entries.isEmpty()) return;
 
-        ModApprovals.ZBSContext zbsCtx = ModApprovals.loadZBSContext(entries.stream().map(entry -> entry.workshopItemId()).toList());
+        ModApprovals.ZBSContext zbsCtx = ModApprovals.loadZBSContextForSignatures(entries.stream().map(entry -> entry.workshopItemId()).toList());
 
         // Second pass: ZBS check and load
         for (PreloadEntry entry : entries) {
             ZBSVerifier.CheckResult zbsResult = ModApprovals.zbsCheck(entry.canJarPath(), entry.hash(), entry.workshopItemId(), zbsCtx);
-            if (ModApprovals.zbsBlocked(zbsResult)) {
+            if (ModApprovals.zbsBlockedStrict(zbsResult)) {
                 Logger.warn("Preload pkg '" + entry.javaPkgName() + "': ZBS check failed (" + zbsResult.blockReason() + "); skipping.");
                 remove(entry.id());
                 continue;
             }
             lc.jarModIds.put(entry.canJarPath(), entry.id());
-            JarLoader.loadJar(entry.canJarPath(), entry.javaPkgName(), entry.hash(), Loader.Phase.PREMAIN);
-            if (lc.disabledJars.contains(entry.canJarPath())) {
-                continue; // status already set to PATCH_FAILED by JarLoader
-            }
             lc.jarLoadStatus.put(entry.canJarPath(), new Loader.JavaModLoadState(
                         entry.id(),
                         entry.canJarPath(),
@@ -121,6 +117,8 @@ final class PreloadMods {
                         entry.hash(),
                         null
                         ));
+            // On failure JarLoader replaces the status (PATCH_FAILED or LOAD_FAILED) and reports it.
+            JarLoader.loadModJar(entry.canJarPath(), entry.javaPkgName(), entry.hash(), Loader.Phase.PREMAIN, entry.id());
         }
         lc.saveConfigIfDirty();
     }

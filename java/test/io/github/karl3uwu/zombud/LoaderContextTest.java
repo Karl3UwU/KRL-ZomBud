@@ -55,22 +55,22 @@ class LoaderContextTest {
 
     @Test
     void policyIsWriteOncePerContext() {
-        Loader.setPolicy("deny-new");
-        assertEquals("deny-new", Loader.getPolicy());
+        ModApprovals.setPolicy("deny-new");
+        assertEquals("deny-new", ModApprovals.getPolicy());
 
-        Loader.setPolicy("allow-all");
-        assertEquals("deny-new", Loader.getPolicy(), "a locked policy can't be changed");
+        ModApprovals.setPolicy("allow-all");
+        assertEquals("deny-new", ModApprovals.getPolicy(), "a locked policy can't be changed");
 
         LoaderContext.start(null);
-        assertEquals("prompt", Loader.getPolicy(), "a new context starts unlocked");
-        Loader.setPolicy("allow-all");
-        assertEquals("allow-all", Loader.getPolicy());
+        assertEquals("prompt", ModApprovals.getPolicy(), "a new context starts unlocked");
+        ModApprovals.setPolicy("allow-all");
+        assertEquals("allow-all", ModApprovals.getPolicy());
     }
 
     @Test
     void invalidPolicyDoesNotLock() {
-        Loader.setPolicy("bogus");
-        assertEquals("prompt", Loader.getPolicy());
+        ModApprovals.setPolicy("bogus");
+        assertEquals("prompt", ModApprovals.getPolicy());
         assertFalse(LoaderContext.current().jarPolicyLocked);
     }
 

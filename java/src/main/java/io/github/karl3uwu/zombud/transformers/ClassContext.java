@@ -12,8 +12,8 @@ import net.bytebuddy.description.type.TypeDescription;
 
 /** Per-class view into a shared {@link JarContext}. Prefer one instance per {@code className} while mutating that jar slice; cached {@link #getCurrentTypeDesc()} can drift if the same name is updated through another {@code ClassContext} sharing {@code jctx}. */
 public class ClassContext {
-    /** Lazily built from {@link Patch} nested annotations + {@link Internal.Meta}; JVM-wide, keyed by ZB annotation ASM descriptor ({@code Lio/github/karl3uwu/zombud/Patch$…;}). */
-    private static volatile Map<String, Internal.Meta[]> PATCH_META_BY_ZB_DESC;
+    /** Lazily built from {@link Patch} nested annotations + {@link Internal.Meta}; JVM-wide, keyed by the KRL annotation ASM descriptor ({@code Lio/github/karl3uwu/zombud/api/Patch$…;}). */
+    private static volatile Map<String, Internal.Meta[]> PATCH_META_BY_DESC;
 
     private final String          m_className;
     private final TypeDescription m_origDesc;
@@ -63,10 +63,9 @@ public class ClassContext {
         return m_typeDesc;
     }
 
-    public void setAnnChanged()   { m_changed = true; } // no way to un-change
     public boolean isAnnChanged() { return m_changed; }
 
-    public void setChanged()      { m_changed = true; } // same
+    public void setChanged()      { m_changed = true; } // no way to un-change
     public boolean isChanged()    { return m_changed; }
 
     public boolean isDebug()      { return m_debug; }

@@ -154,7 +154,7 @@ public final class KnownAuthors {
             return out;
         }
         try {
-            FileData data = ZBGson.PRETTY.fromJson(body, FILE_DATA_TYPE);
+            FileData data = KrlGson.PRETTY.fromJson(body, FILE_DATA_TYPE);
             if (data != null && data.authors != null) {
                 for (AuthorEntry e : data.authors) {
                     if (e != null && e.id != null) {

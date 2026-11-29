@@ -17,7 +17,7 @@ class ModApprovalsStoreTest {
     @Test
     void parseFixture_loadsAllFields() throws IOException {
         String json = loadFixture("mod_approvals_sample.json");
-        ModApprovalsStore.FileData data = ZBGson.PRETTY.fromJson(json, ModApprovalsStore.FileData.class);
+        ModApprovalsStore.FileData data = KrlGson.PRETTY.fromJson(json, ModApprovalsStore.FileData.class);
 
         assertEquals(2, data.formatVersion);
         assertEquals(3, data.mods.size());
@@ -58,8 +58,8 @@ class ModApprovalsStoreTest {
         );
         original.mods.add(mod);
 
-        String json = ZBGson.PRETTY.toJson(original);
-        ModApprovalsStore.FileData parsed = ZBGson.PRETTY.fromJson(json, ModApprovalsStore.FileData.class);
+        String json = KrlGson.PRETTY.toJson(original);
+        ModApprovalsStore.FileData parsed = KrlGson.PRETTY.fromJson(json, ModApprovalsStore.FileData.class);
 
         assertEquals(original.formatVersion, parsed.formatVersion);
         assertEquals(original.mods.size(), parsed.mods.size());
@@ -85,7 +85,7 @@ class ModApprovalsStoreTest {
             new SteamID64(76561198000000000L)
         ));
 
-        String json = ZBGson.PRETTY.toJson(data);
+        String json = KrlGson.PRETTY.toJson(data);
 
         // workshop_id should be a number, not a quoted string
         assertTrue(json.contains("\"workshop_id\": 1234567890"),
@@ -110,8 +110,8 @@ class ModApprovalsStoreTest {
             null   // no author_id
         ));
 
-        String json = ZBGson.PRETTY.toJson(data);
-        ModApprovalsStore.FileData parsed = ZBGson.PRETTY.fromJson(json, ModApprovalsStore.FileData.class);
+        String json = KrlGson.PRETTY.toJson(data);
+        ModApprovalsStore.FileData parsed = KrlGson.PRETTY.fromJson(json, ModApprovalsStore.FileData.class);
 
         assertEquals(1, parsed.mods.size());
         ModApprovalsStore.ModEntry mod = parsed.mods.get(0);

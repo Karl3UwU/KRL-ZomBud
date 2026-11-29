@@ -13,9 +13,10 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Enumeration;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 
@@ -45,10 +46,11 @@ public class Exposer {
         String name() default "";
     }
 
-    // Class -> Lua name (may contain dots for nesting, empty = use simple name)
-    private static final HashMap<Class<?>, String> g_exposed_classes = new HashMap<>();
-    private static final HashMap<Class<?>, HashSet<String>> g_exposed_methods = new HashMap<>();
-    private static final HashSet<Class<?>> g_classesWithGlobalLuaMethod = new HashSet<>();
+    // Class -> Lua name (may contain dots for nesting, empty = use simple name).
+    // Concurrent: the loader adds mod classes while afterExposeAll may be iterating on the Lua thread.
+    private static final Map<Class<?>, String> g_exposed_classes = new ConcurrentHashMap<>();
+    private static final Map<Class<?>, Set<String>> g_exposed_methods = new ConcurrentHashMap<>();
+    private static final Set<Class<?>> g_classesWithGlobalLuaMethod = ConcurrentHashMap.newKeySet();
 
     static {
         Callbacks.afterExposeAll.register(Exposer::afterExposeAll);
@@ -70,10 +72,6 @@ public class Exposer {
         }
     }
 
-    static List<Class<?>> getClassesWithGlobalLuaMethod() {
-        return new ArrayList<>(g_classesWithGlobalLuaMethod);
-    }
-
     @Deprecated(since = "2026-05-01", forRemoval = true)
     public static void exposeClassToLua(Class<?> cls) {
         Logger.warn("exposeClassToLua() method is deprecated, use exposeClass() or @LuaClass annotation instead");
@@ -92,10 +90,9 @@ public class Exposer {
     }
 
     public static void exposeClass(Class<?> cls, String name) {
-        if (g_exposed_classes.containsKey(cls)) {
+        if (g_exposed_classes.putIfAbsent(cls, name != null ? name : "") != null) {
             return;
         }
-        g_exposed_classes.put(cls, name != null ? name : "");
 
         // trigger class loading, to ensure class static initializers run
         try {
@@ -153,7 +150,7 @@ public class Exposer {
             Logger.error("exposeMethod(): cls and methodName must be /non-empty:", cls, methodName);
             return;
         }
-        g_exposed_methods.computeIfAbsent(cls, k -> new HashSet<>()).add(methodName);
+        g_exposed_methods.computeIfAbsent(cls, k -> ConcurrentHashMap.newKeySet()).add(methodName);
         // If exposer is already available, expose immediately (for mods loaded after initial exposure)
         if (LuaManager.exposer != null && LuaManager.env != null) {
             exposeMethodNow(cls, methodName);
@@ -362,6 +359,11 @@ public class Exposer {
             LuaClass ann = cls.getAnnotation(LuaClass.class);
             if (ann != null) {
                 exposeClass(cls, ann.name());
+            } else if (cls.isAnnotationPresent(Patch.class)) {
+                // Patch classes hold advice, not Lua methods. Reflecting on their methods would load every
+                // parameter type, e.g. a typed @Patch.This of a game class that must be woven on first load
+                // (upstream #96).
+                return;
             }
             if (hasGlobalLuaMethod(cls)) {
                 addClassWithGlobalLuaMethod(cls);

@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -108,7 +109,8 @@ record JavaModInfo(
      * fields together, so a single mod.info can offer several JARs built against different
      * KRL ZomBud API versions; the loader picks the first candidate (lowest index) whose range covers
      * the running KRL ZomBud version. Keys are case-insensitive ({@code KRLVersionMin2=...}).
-     * ZombieBuddy's {@code ZBVersionMin}/{@code ZBVersionMax} keys are not read.
+     * ZombieBuddy's {@code ZBVersionMin}/{@code ZBVersionMax} keys are never used as a range: they only mark a mod as
+     * built for ZombieBuddy (see {@link #isMadeForZombieBuddy}).
      */
     private record JarCandidate(String jarFilePath, String krlVersionMin, String krlVersionMax) {}
 
@@ -121,6 +123,14 @@ record JavaModInfo(
     private static final Pattern JAR_KEY = Pattern.compile("^javajarfile(\\d*)=");
     private static final Pattern MIN_KEY = Pattern.compile("^krlversionmin(\\d*)=");
     private static final Pattern MAX_KEY = Pattern.compile("^krlversionmax(\\d*)=");
+    /** ZombieBuddy's keys: {@code ZBVersionMinN}/{@code ZBVersionMaxN} and {@code ZB-Preload}. */
+    private static final Pattern ZB_KEY = Pattern.compile("^(zbversionmin\\d*|zbversionmax\\d*|zb-preload)\\s*=");
+
+    /**
+     * Mods found to be built for ZombieBuddy (by mod.info path) and their display names, in the order seen. Each
+     * one is warned about once; {@link ModListLoader} resets this per mod-list load and logs the summary.
+     */
+    private static final Map<String, String> madeForZombieBuddy = new LinkedHashMap<>();
 
     /**
      * Internal record to hold parsed values from a mod.info file.
@@ -129,8 +139,15 @@ record JavaModInfo(
         List<JarCandidate> jarCandidates,
         String javaPkgName,
         String displayName,
-        boolean javaPreload
-    ) {}
+        boolean javaPreload,
+        boolean zombieBuddyKeys, // ZBVersionMin/Max, ZB-Preload, or require=ZombieBuddy
+        boolean krlKeys          // any KRLVersionMin/Max
+    ) {
+        /** Has a Java part and ZombieBuddy markers, but no KRL ZomBud range: built for ZombieBuddy only. */
+        boolean madeForZombieBuddy() {
+            return !jarCandidates.isEmpty() && zombieBuddyKeys && !krlKeys;
+        }
+    }
 
     private static String trimmedValue(String line) {
         return line.split("=", 2)[1].trim();
@@ -165,11 +182,14 @@ record JavaModInfo(
             Logger.trace("No 'javaJarFile' in", infPath);
             return null;
         }
+        if (parsed.madeForZombieBuddy()) {
+            noteMadeForZombieBuddy(infPath, parsed.displayName());
+            return null;
+        }
         if (Utils.isBlank(javaPkgName)) {
             Logger.error("No 'javaPkgName' in", infPath);
             return null;
         }
-
 
         boolean anyPlatformMatch = false;
         JarCandidate versionMatch = null;
@@ -228,6 +248,8 @@ record JavaModInfo(
         String javaPkgName  = null;
         String displayName  = null;
         boolean javaPreload = false;
+        boolean zombieBuddyKeys = false;
+        boolean krlKeys = false;
 
         try (var reader = new java.io.BufferedReader(new java.io.FileReader(infPath.toFile()))) {
             String line;
@@ -263,9 +285,11 @@ record JavaModInfo(
                         javaPkgName = value;
                     }
                 } else if ((m = MIN_KEY.matcher(lowerLine)).find()) {
+                    krlKeys = true;
                     int idx = m.group(1).isEmpty() ? 0 : Integer.parseInt(m.group(1));
                     candidates.computeIfAbsent(idx, k -> new CandidateBuilder()).krlVersionMin = value;
                 } else if ((m = MAX_KEY.matcher(lowerLine)).find()) {
+                    krlKeys = true;
                     int idx = m.group(1).isEmpty() ? 0 : Integer.parseInt(m.group(1));
                     candidates.computeIfAbsent(idx, k -> new CandidateBuilder()).krlVersionMax = value;
                 } else if (lowerLine.startsWith("name=")) {
@@ -274,6 +298,10 @@ record JavaModInfo(
                     }
                 } else if (lowerLine.startsWith("javapreload=")) {
                     javaPreload = "true".equalsIgnoreCase(value);
+                } else if (ZB_KEY.matcher(lowerLine).find()) {
+                    zombieBuddyKeys = true;
+                } else if (lowerLine.startsWith("require=") && requiresZombieBuddy(value)) {
+                    zombieBuddyKeys = true;
                 }
             }
         } catch (Exception e) {
@@ -295,7 +323,60 @@ record JavaModInfo(
             jarCandidates.add(new JarCandidate(b.jarFilePath, b.krlVersionMin, b.krlVersionMax));
         }
 
-        return new ParsedValues(jarCandidates, javaPkgName, displayName, javaPreload);
+        return new ParsedValues(jarCandidates, javaPkgName, displayName, javaPreload, zombieBuddyKeys, krlKeys);
+    }
+
+    /** True when a {@code require=} value lists upstream ZombieBuddy ({@code \ZombieBuddy}, comma separated). */
+    private static boolean requiresZombieBuddy(String requireValue) {
+        for (String part : requireValue.split(",")) {
+            String id = part.trim();
+            while (id.startsWith("\\")) id = id.substring(1).trim();
+            if (ModIdentity.isLegacyModId(id)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * True when the mod.info at {@code infPath} has a Java part and ZombieBuddy keys ({@code ZBVersionMin/Max},
+     * {@code ZB-Preload} or {@code require=\ZombieBuddy}) but no {@code KRLVersionMin/Max}. Such a mod's Java part
+     * is never loaded: KRL ZomBud has no ZombieBuddy compatibility, the author has to port it.
+     */
+    static boolean isMadeForZombieBuddy(Path infPath) {
+        ParsedValues parsed = parseModInfoFile(infPath);
+        return parsed != null && parsed.madeForZombieBuddy();
+    }
+
+    /** Records a made-for-ZombieBuddy mod and warns once per mod.info until the next {@link #resetMadeForZombieBuddy}. */
+    private static void noteMadeForZombieBuddy(Path infPath, String displayName) {
+        String key = infPath.toAbsolutePath().normalize().toString();
+        String name = !Utils.isBlank(displayName) ? displayName : String.valueOf(infPath.getParent());
+        synchronized (madeForZombieBuddy) {
+            if (madeForZombieBuddy.putIfAbsent(key, name) != null) return;
+        }
+        Logger.warn("Mod '" + name + "' is built for ZombieBuddy (ZBVersionMin/ZBVersionMax/ZB-Preload or"
+            + " require=ZombieBuddy, no KRLVersionMin/KRLVersionMax): its Java part is not loaded, its Lua part still is."
+            + " The author needs to port it to " + ModIdentity.DISPLAY_NAME + ". (" + infPath + ")");
+    }
+
+    /** Display names of the made-for-ZombieBuddy mods seen since the last {@link #resetMadeForZombieBuddy}. */
+    static List<String> madeForZombieBuddyMods() {
+        synchronized (madeForZombieBuddy) {
+            return new ArrayList<>(madeForZombieBuddy.values());
+        }
+    }
+
+    static void resetMadeForZombieBuddy() {
+        synchronized (madeForZombieBuddy) {
+            madeForZombieBuddy.clear();
+        }
+    }
+
+    /** The one-line summary for {@code count} made-for-ZombieBuddy mods; null when there are none. */
+    static String madeForZombieBuddySummary(int count) {
+        if (count <= 0) return null;
+        return count == 1
+            ? "1 mod is built for ZombieBuddy; its Java part is not loaded until the author ports it to " + ModIdentity.DISPLAY_NAME + "."
+            : count + " mods are built for ZombieBuddy; their Java part is not loaded until the author ports it to " + ModIdentity.DISPLAY_NAME + ".";
     }
     
     /**

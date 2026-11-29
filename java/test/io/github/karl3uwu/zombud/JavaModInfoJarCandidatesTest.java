@@ -134,21 +134,70 @@ class JavaModInfoJarCandidatesTest {
     }
 
     @Test
-    void zombieBuddyVersionKeys_areNotRead() throws Exception {
+    void zombieBuddyKeysOnly_flaggedAndNotLoaded() throws Exception {
+        JavaModInfo.resetMadeForZombieBuddy();
+        touchJar("foo.jar");
+        writeModInfo("""
+            name=Old ZB Mod
+            javaJarFile=foo.jar
+            javaPkgName=some.pkg
+            ZBVersionMin=1.0.0
+            ZBVersionMax=9.9.9
+            """);
+        setKrlVersion("1.0.0");
+
+        assertTrue(JavaModInfo.isMadeForZombieBuddy(tempDir.resolve("mod.info")));
+        assertNull(JavaModInfo.parse(tempDir), "built for ZombieBuddy: its Java part is not loaded");
+        assertNull(JavaModInfo.parse(tempDir));
+        assertEquals(java.util.List.of("Old ZB Mod"), JavaModInfo.madeForZombieBuddyMods(), "recorded once");
+        JavaModInfo.resetMadeForZombieBuddy();
+        assertTrue(JavaModInfo.madeForZombieBuddyMods().isEmpty());
+    }
+
+    @Test
+    void zombieBuddyPreloadKeyOrRequire_alsoFlagged() throws Exception {
+        writeModInfo("javaJarFile=foo.jar\njavaPkgName=some.pkg\nZB-Preload=true\n");
+        assertTrue(JavaModInfo.isMadeForZombieBuddy(tempDir.resolve("mod.info")));
+        writeModInfo("javaJarFile=foo.jar\njavaPkgName=some.pkg\nrequire=\\tsarlib,\\ZombieBuddy\n");
+        assertTrue(JavaModInfo.isMadeForZombieBuddy(tempDir.resolve("mod.info")));
+    }
+
+    @Test
+    void krlKeys_notFlagged_evenWithZombieBuddyKeys() throws Exception {
+        JavaModInfo.resetMadeForZombieBuddy();
         touchJar("foo.jar");
         writeModInfo("""
             javaJarFile=foo.jar
             javaPkgName=some.pkg
             ZBVersionMin=9.0.0
             ZBVersionMax=9.9.9
+            KRLVersionMin=0.1.0
             """);
         setKrlVersion("1.0.0");
 
-        // the old keys would reject 1.0.0; ignored, the jar has no range and loads
+        assertFalse(JavaModInfo.isMadeForZombieBuddy(tempDir.resolve("mod.info")));
+        // ZB keys are never a range: 1.0.0 is outside ZB 9.x but inside KRL 0.1.0+
         JavaModInfo info = JavaModInfo.parse(tempDir);
         assertNotNull(info);
-        assertNull(info.krlVersionMin());
+        assertEquals("0.1.0", info.krlVersionMin());
         assertNull(info.krlVersionMax());
+        assertTrue(JavaModInfo.madeForZombieBuddyMods().isEmpty());
+    }
+
+    @Test
+    void noVersionKeysAtAll_notFlagged() throws Exception {
+        writeModInfo("javaJarFile=foo.jar\njavaPkgName=some.pkg\n");
+        assertFalse(JavaModInfo.isMadeForZombieBuddy(tempDir.resolve("mod.info")));
+        writeModInfo("ZBVersionMin=1.0\n");
+        assertFalse(JavaModInfo.isMadeForZombieBuddy(tempDir.resolve("mod.info")), "no Java part, nothing to say");
+    }
+
+    @Test
+    void madeForZombieBuddySummary_wording() {
+        assertNull(JavaModInfo.madeForZombieBuddySummary(0));
+        assertTrue(JavaModInfo.madeForZombieBuddySummary(1).startsWith("1 mod is built for ZombieBuddy; its Java part is not loaded"));
+        assertEquals("3 mods are built for ZombieBuddy; their Java part is not loaded until the author ports it to KRL ZomBud.",
+            JavaModInfo.madeForZombieBuddySummary(3));
     }
 
     @Test

@@ -150,7 +150,7 @@ final class ModJarInjector {
             return;
         }
 
-        Map<String, Class<?>> injected = new ClassInjector.UsingUnsafe(targetLoader).injectRaw(toInject);
+        Map<String, Class<?>> injected = new ClassInjector.UsingUnsafe(targetLoader).injectRaw(inDefinitionOrder(toInject));
         Logger.debug("Exposed " + injected.size() + " patch classes to " + targetLoader);
     }
 

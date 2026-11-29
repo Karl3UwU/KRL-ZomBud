@@ -238,6 +238,9 @@ public final class Pipeline {
                 if (!Utils.isBlank(packageName)) {
                     String classPackage = td.getPackage() != null ? td.getPackage().getName() : "";
                     if (!classPackage.equals(packageName)) {
+                        Logger.warn("Skipping @Patch class " + className + ": it is in package '" + classPackage
+                                + "', but the mod's javaPkgName is '" + packageName
+                                + "' (only @Patch classes directly in that package are applied)");
                         continue;
                     }
                 }

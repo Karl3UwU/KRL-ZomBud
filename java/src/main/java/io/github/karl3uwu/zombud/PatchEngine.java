@@ -6,6 +6,7 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -15,6 +16,9 @@ import io.github.karl3uwu.zombud.transformers.TransformedJar;
 import net.bytebuddy.agent.builder.AgentBuilder;
 import net.bytebuddy.asm.Advice;
 import net.bytebuddy.description.method.MethodDescription;
+import net.bytebuddy.description.annotation.AnnotationDescription;
+import net.bytebuddy.description.type.TypeDescription;
+import net.bytebuddy.pool.TypePool;
 import net.bytebuddy.dynamic.ClassFileLocator;
 import net.bytebuddy.implementation.MethodCall;
 import net.bytebuddy.implementation.MethodDelegation;
@@ -38,30 +42,21 @@ public final class PatchEngine {
             );
 
     // arguments are "non-special"
-    private static final HashSet<Class<? extends Annotation>> ARGUMENT_ANNOTATIONS = new HashSet<>(List.of(
-            Advice.Argument.class,
-            net.bytebuddy.implementation.bind.annotation.Argument.class
-            ));
+    private static final Set<String> ARGUMENT_ANNOTATIONS = Set.of(
+            Advice.Argument.class.getName(),
+            net.bytebuddy.implementation.bind.annotation.Argument.class.getName()
+            );
 
-    private static boolean isSpecialAnnotation(Annotation ann) {
-        var annType = ann.annotationType();
-        if (ARGUMENT_ANNOTATIONS.contains(annType)) {
+    /**
+     * True for a ByteBuddy binding annotation other than {@code @Argument} ({@code @This}, {@code @Return}, ...):
+     * such a parameter is not one of the target method's arguments. Takes the annotation's type name so it serves
+     * both reflection ({@link Annotation}) and class-file ({@link AnnotationDescription}) descriptions.
+     */
+    private static boolean isSpecialAnnotation(String annTypeName) {
+        if (ARGUMENT_ANNOTATIONS.contains(annTypeName)) {
             return false;
         }
-
-        String annTypeName = annType.getName();
-        boolean result = annTypeName.startsWith("net.bytebuddy.implementation.bind.annotation.") || annTypeName.startsWith("net.bytebuddy.asm.Advice");
-        // Logger.trace("isSpecialAnnotation: " + ann + " -> " + result);
-        return result;
-    }
-
-    private static boolean hasAnnotation(Method method, List<Class<? extends Annotation>> annTypes) {
-        for (var annType : annTypes) {
-            if (method.isAnnotationPresent(annType)) {
-                return true;
-            }
-        }
-        return false;
+        return annTypeName.startsWith("net.bytebuddy.implementation.bind.annotation.") || annTypeName.startsWith("net.bytebuddy.asm.Advice");
     }
 
     private static Method findMethodWithAnnotation(Class<?> clazz, Class<? extends Annotation> annType) {
@@ -71,18 +66,6 @@ public final class PatchEngine {
             }
         }
         return null;
-    }
-
-    private static boolean hasParameterAnnotation(Method method, Class<? extends Annotation> annType) {
-        Annotation[][] paramAnns = method.getParameterAnnotations();
-        for (Annotation[] paramAnn : paramAnns) {
-            for (Annotation ann : paramAnn) {
-                if (annType.isInstance(ann)) {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     private static List<Class<?>> inferSignatureFromMethod(Method patchMethod) {
@@ -95,7 +78,7 @@ public final class PatchEngine {
             int argumentIndex = -1;
 
             for (Annotation ann : paramAnns[i]) {
-                if (isSpecialAnnotation(ann)) {
+                if (isSpecialAnnotation(ann.annotationType().getName())) {
                     isSpecial = true;
                     break;
                 }
@@ -136,18 +119,12 @@ public final class PatchEngine {
     }
 
     /**
-     * Apply patches using ByteBuddy.
+     * Apply patches using ByteBuddy, leaving out {@code skipPatchClasses} (patches that failed their
+     * {@link PatchChecker} check). Transform errors reported by the agent are recorded in the {@link PatchReport}
+     * under {@code modId}.
      * @param patchClassNames sorted @Patch class names from {@link io.github.karl3uwu.zombud.transformers.TransformedJar}
      * @param modLoader the class loader that defines the patch classes
      * @param transformedJar transformed mod jar contents (required for MethodDelegation into foreign class loaders)
-     */
-    public static void applyPatches(List<String> patchClassNames, ClassLoader modLoader, TransformedJar transformedJar) {
-        applyPatches(patchClassNames, modLoader, transformedJar, Set.of(), null, null);
-    }
-
-    /**
-     * Apply patches, leaving out {@code skipPatchClasses} (patches that failed their {@link PatchChecker} check).
-     * Transform errors reported by the agent are recorded in the {@link PatchReport} under {@code modId}.
      */
     static void applyPatches(List<String> patchClassNames, ClassLoader modLoader, TransformedJar transformedJar,
                              Set<String> skipPatchClasses, String modId, String jarName) {
@@ -177,7 +154,13 @@ public final class PatchEngine {
         for (Class<?> patch : patches) {
             Patch ann = patch.getAnnotation(Patch.class);
             if (ann == null) continue;
-            if (ann.className().startsWith("io.github.karl3uwu.zombud.")) continue; // refuse to patch our own classes
+            if (ann.className().startsWith(ModIdentity.AGENT_PKG + ".")) {
+                // refuse to patch our own classes
+                String msg = "patches " + ModIdentity.DISPLAY_NAME + "'s own class " + ann.className() + "; not applied";
+                Logger.warn("Skipping patch class " + patch.getName() + ": " + msg);
+                reportSkippedOwnClass(modId, jarName, patch, ann, msg);
+                continue;
+            }
 
             PatchTarget target = new PatchTarget(ann.className(), ann.methodName(), ann.descriptor().trim());
 
@@ -210,15 +193,6 @@ public final class PatchEngine {
             Logger.info("Already loaded classes to retransform: " + loadedClasses);
         }
 
-        // Warn about MethodDelegation on already-loaded classes (won't work with retransformation)
-        // for (var entry : delegationPatches.entrySet()) {
-        //     if (loadedClasses.contains(entry.getKey().className())) {
-        //         Logger.error("WARNING: MethodDelegation patch for already-loaded class " + 
-        //             entry.getKey().className() + "." + entry.getKey().methodName() + 
-        //             " - this may not work! Use isAdvice=true for loaded classes.");
-        //     }
-        // }
-
         Set<String> patchOnFirstLoad = new HashSet<>(targetClasses);
         patchOnFirstLoad.removeAll(loadedClasses);
         if (!patchOnFirstLoad.isEmpty()) {
@@ -243,15 +217,27 @@ public final class PatchEngine {
                 // (retransform of loaded types needs disableClassFormatChanges in phase 2).
                 .with(AgentBuilder.RedefinitionStrategy.DISABLED)
                 .with(bbLogger)
-                .with(zbListenerFor(patchOnFirstLoad, modId, jarName));
+                .with(krlListenerFor(patchOnFirstLoad, modId, jarName));
         }
+
+        // Already-loaded targets this mod has not retransformed yet; checked after phase 2 (upstream #119:
+        // a patch on a second already-loaded class could be skipped without any message).
+        Set<String> pendingRetransform = ConcurrentHashMap.newKeySet();
+        pendingRetransform.addAll(loadedClasses);
 
         AgentBuilder loadedBuilder = null;
         if (needsRetransformPhase) {
             loadedBuilder = new AgentBuilder.Default()
                 .with(AgentBuilder.RedefinitionStrategy.RETRANSFORMATION)
                 .with(bbLogger)
-                .with(zbListenerFor(loadedClasses, modId, jarName))
+                .with(krlListenerFor(loadedClasses, modId, jarName))
+                .with(new AgentBuilder.Listener.Adapter() {
+                    @Override
+                    public void onTransformation(TypeDescription td, ClassLoader cl, net.bytebuddy.utility.JavaModule jm,
+                                                 boolean loaded, net.bytebuddy.dynamic.DynamicType dt) {
+                        if (loaded) pendingRetransform.remove(td.getName());
+                    }
+                })
                 .disableClassFormatChanges();
         }
 
@@ -261,7 +247,7 @@ public final class PatchEngine {
             deferredRetransformBuilder = new AgentBuilder.Default()
                 .with(AgentBuilder.RedefinitionStrategy.RETRANSFORMATION)
                 .with(bbLogger)
-                .with(zbListenerFor(patchOnFirstLoad, modId, jarName))
+                .with(krlListenerFor(patchOnFirstLoad, modId, jarName))
                 .disableClassFormatChanges();
         }
 
@@ -319,13 +305,15 @@ public final class PatchEngine {
                                 boolean strictMatch = patchAnn != null && patchAnn.strictMatch();
 
                                 Class<?> patchClass = ModJarInjector.loadInClassLoader(adviceClass, cl);
-                                patchClass = PatchTransformer.preparePatch(patchClass, td);
+                                ClassFileLocator locator = classFileLocator(transformedJar, modLoader);
+                                patchClass = PatchTransformer.preparePatch(patchClass, td, locator);
                                 if (patchClass == null) continue;
 
-                                var methodMatcher = withDescriptor(buildAdviceMethodMatcher(methodName, strictMatch, patchClass, null), descriptor);
-
-                                ClassFileLocator locator = classFileLocator(transformedJar, modLoader);
-                                result = result.visit(Advice.to(patchClass, locator).on(methodMatcher));
+                                // Describe the patch from its bytes, not by reflection, so typed parameters
+                                // (e.g. @Patch.This of the class being defined) are not loaded early.
+                                TypeDescription patchType = describePatch(patchClass, locator);
+                                var methodMatcher = withDescriptor(buildAdviceMethodMatcher(methodName, strictMatch, patchType), descriptor);
+                                result = result.visit(Advice.to(patchType, locator).on(methodMatcher));
                                 Logger.debug("Applied advice to " + className + "." + methodName);
                             } catch (Throwable e) {
                                 Logger.error("ERROR: Failed to apply advice " + adviceClass.getName() + " to " + className + "." + methodName + ": " + e.getMessage());
@@ -398,6 +386,35 @@ public final class PatchEngine {
                 deferredRetransformBuilder.installOn(LoaderContext.current().instrumentation);
             }
             // installOn with RETRANSFORMATION already retransforms matching loaded types; explicit retransformClasses was redundant.
+            if (loadedBuilder != null) {
+                reportNotRetransformed(pendingRetransform, modId, jarName);
+            }
+        }
+    }
+
+    /** Warns (and reports) every already-loaded target that phase 2 did not retransform for this mod. */
+    static void reportNotRetransformed(Set<String> notRetransformed, String modId, String jarName) {
+        for (String className : new java.util.TreeSet<>(notRetransformed)) {
+            String msg = "already-loaded class " + className + " was not retransformed; this mod's patches on it are not active";
+            Logger.warn("Mod " + modId + ": " + msg);
+            try {
+                LoaderContext.current().patchReport.add(new PatchReport.Entry(
+                    modId != null ? modId : "?", jarName, "", className, "", "",
+                    PatchChecker.Kind.TRANSFORM_ERROR, msg, false, PatchReport.Action.CLASS_UNPATCHED));
+            } catch (Throwable ignored) {
+                // reporting must never break loading
+            }
+        }
+    }
+
+    private static void reportSkippedOwnClass(String modId, String jarName, Class<?> patch, Patch ann, String msg) {
+        try {
+            LoaderContext.current().patchReport.add(new PatchReport.Entry(
+                modId != null ? modId : "?", jarName, patch.getName(), ann.className(), ann.methodName(),
+                ann.descriptor().trim(), PatchChecker.Kind.SELF_TARGET, msg, ann.optional(),
+                PatchReport.Action.PATCH_SKIPPED));
+        } catch (Throwable ignored) {
+            // reporting must never break loading
         }
     }
 
@@ -503,7 +520,7 @@ public final class PatchEngine {
         );
     }
 
-    private static AgentBuilder.Listener zbListenerFor(Set<String> warnIfIgnoredTargets, String modId, String jarName) {
+    private static AgentBuilder.Listener krlListenerFor(Set<String> warnIfIgnoredTargets, String modId, String jarName) {
         return new AgentBuilder.Listener.Adapter() {
             @Override
             public void onTransformation(net.bytebuddy.description.type.TypeDescription td,
@@ -583,64 +600,99 @@ public final class PatchEngine {
         }
     }
 
+    /**
+     * Describes a patch class from its class file bytes (the transformed jar, then the mod loader), without
+     * reflection: {@code Class.getDeclaredMethods()} would load every parameter type, and a typed
+     * {@code @Patch.This} of a class that is being defined right now then fails with "duplicate class definition".
+     * Types the patch refers to are resolved lazily, by name, only when really needed.
+     * Falls back to the loaded class when the bytes can't be found.
+     */
+    static TypeDescription describePatch(Class<?> patchClass, ClassFileLocator locator) {
+        try {
+            TypePool.Resolution res = TypePool.Default.WithLazyResolution.of(locator).describe(patchClass.getName());
+            if (res.isResolved()) {
+                return res.resolve();
+            }
+        } catch (RuntimeException e) {
+            Logger.debug("could not describe patch class " + patchClass.getName() + " from its bytes: " + e);
+        }
+        Logger.debug("describing patch class " + patchClass.getName() + " by reflection (class file not found)");
+        return TypeDescription.ForLoadedType.of(patchClass);
+    }
+
+    private static boolean isAdviceMethod(MethodDescription method) {
+        for (var annType : ADVICE_ANNOTATION_TYPES) {
+            if (method.getDeclaredAnnotations().isAnnotationPresent(annType)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** {@code actual.isAssignableTo(expected)}; when a type can't be read, compares the names instead. */
+    private static boolean isAssignableOrSameName(TypeDescription actual, TypeDescription expected) {
+        try {
+            return actual.isAssignableTo(expected);
+        } catch (RuntimeException e) {
+            return actual.getName().equals(expected.getName());
+        }
+    }
+
+    /**
+     * Builds the matcher that picks which target methods an advice class applies to, from the advice methods'
+     * parameters ({@code @Argument} indexes and types, {@code @AllArguments}, no-arg advice).
+     * {@code patchType} should come from {@link #describePatch} so no parameter type gets loaded.
+     */
     static net.bytebuddy.matcher.ElementMatcher.Junction<MethodDescription> buildAdviceMethodMatcher(
             String methodName,
             boolean strictMatch,
-            Class<?> patchClass,
-            Method onlyMethod) {
+            TypeDescription patchType) {
         var methodMatcher = SyntaxSugar.methodMatcher(methodName);
 
         boolean hasAllArguments = false;
         boolean hasNoParamMethod = false;
-        List<Class<?>> inferredTypes = null;
         Integer minParameterCount = null;
-        List<Map<Integer, Class<?>>> allAdviceMaps = new ArrayList<>();
+        List<Map<Integer, TypeDescription>> allAdviceMaps = new ArrayList<>();
         List<Boolean> allAdviceExactMatch = new ArrayList<>();
-        Set<List<Class<?>>> allInferredSignatures = new HashSet<>();
 
-        for (Method adviceMethod : patchClass.getDeclaredMethods()) {
-            if (onlyMethod != null && adviceMethod != onlyMethod) {
+        for (MethodDescription adviceMethod : patchType.getDeclaredMethods()) {
+            if (!isAdviceMethod(adviceMethod)) {
                 continue;
             }
 
-            if (!hasAnnotation(adviceMethod, ADVICE_ANNOTATION_TYPES)) {
-                continue;
+            var params = adviceMethod.getParameters();
+
+            for (var param : params) {
+                if (param.getDeclaredAnnotations().isAnnotationPresent(Advice.AllArguments.class)) {
+                    hasAllArguments = true;
+                }
             }
 
-            Annotation[][] paramAnns = adviceMethod.getParameterAnnotations();
-
-            if (hasParameterAnnotation(adviceMethod, Advice.AllArguments.class)) {
-                hasAllArguments = true;
-            }
-
-            if (adviceMethod.getParameterCount() == 0 && !hasAllArguments) {
+            if (params.isEmpty() && !hasAllArguments) {
                 hasNoParamMethod = true;
             }
 
             if (!hasAllArguments) {
-                Class<?>[] paramTypes = adviceMethod.getParameterTypes();
-                Map<Integer, Class<?>> argumentMap = new HashMap<>();
+                Map<Integer, TypeDescription> argumentMap = new HashMap<>();
                 boolean hasAnyArguments = false;
-                boolean allParamsAreSpecial = paramTypes.length > 0;
+                boolean allParamsAreSpecial = !params.isEmpty();
 
-                for (int i = 0; i < paramAnns.length; i++) {
+                for (int i = 0; i < params.size(); i++) {
                     boolean isArgument = false;
                     boolean skip = false;
-                    int argumentIndex = -1;
 
-                    for (Annotation ann : paramAnns[i]) {
-                        if (ann instanceof Advice.Argument arg) {
+                    for (AnnotationDescription ann : params.get(i).getDeclaredAnnotations()) {
+                        if (ann.getAnnotationType().represents(Advice.Argument.class)) {
                             isArgument = true;
                             hasAnyArguments = true;
                             allParamsAreSpecial = false;
-                            argumentIndex = arg.value();
-                            Class<?> paramType = paramTypes[i];
-                            Class<?> typeToStore = paramType.isArray() ? paramType.getComponentType() : paramType;
-                            argumentMap.put(argumentIndex, typeToStore);
+                            int argumentIndex = ann.prepare(Advice.Argument.class).load().value();
+                            TypeDescription paramType = params.get(i).getType().asErasure();
+                            argumentMap.put(argumentIndex, paramType.isArray() ? paramType.getComponentType() : paramType);
                             break;
                         }
 
-                        if (isSpecialAnnotation(ann)) {
+                        if (isSpecialAnnotation(ann.getAnnotationType().getName())) {
                             skip = true;
                             break;
                         }
@@ -648,7 +700,7 @@ public final class PatchEngine {
 
                     if (!skip && !isArgument) {
                         allParamsAreSpecial = false;
-                        argumentMap.put(i, paramTypes[i]);
+                        argumentMap.put(i, params.get(i).getType().asErasure());
                     }
                 }
 
@@ -657,58 +709,18 @@ public final class PatchEngine {
                     allAdviceExactMatch.add(!hasAnyArguments);
                 }
 
-                if (allParamsAreSpecial && paramTypes.length > 0) {
+                if (allParamsAreSpecial) {
                     hasNoParamMethod = true;
                 }
 
                 if (hasAnyArguments && !argumentMap.isEmpty()) {
                     int maxIndex = argumentMap.keySet().stream().mapToInt(Integer::intValue).max().orElse(-1);
-                    boolean hasCompleteSequence = true;
-                    for (int idx = 0; idx <= maxIndex; idx++) {
-                        if (!argumentMap.containsKey(idx)) {
-                            hasCompleteSequence = false;
-                            break;
-                        }
-                    }
-
                     int requiredParamCount = maxIndex + 1;
                     if (minParameterCount == null || requiredParamCount > minParameterCount) {
                         minParameterCount = requiredParamCount;
                     }
-
-                    if (hasCompleteSequence) {
-                        List<Class<?>> sig = new ArrayList<>();
-                        for (int idx = 0; idx <= maxIndex; idx++) {
-                            sig.add(argumentMap.get(idx));
-                        }
-                        allInferredSignatures.add(sig);
-                    }
-                } else if (!argumentMap.isEmpty()) {
-                    List<Class<?>> sig = new ArrayList<>();
-                    for (int idx = 0; idx < paramTypes.length; idx++) {
-                        boolean isSpecial = false;
-                        for (Annotation ann : paramAnns[idx]) {
-                            if (isSpecialAnnotation(ann)) {
-                                isSpecial = true;
-                                break;
-                            }
-                        }
-                        if (!isSpecial) {
-                            sig.add(paramTypes[idx]);
-                        }
-                    }
-                    if (!sig.isEmpty()) {
-                        allInferredSignatures.add(sig);
-                        if (inferredTypes == null) {
-                            inferredTypes = sig;
-                        }
-                    }
                 }
             }
-        }
-
-        if (allInferredSignatures.size() > 1) {
-            inferredTypes = null;
         }
 
         if (hasAllArguments) {
@@ -719,7 +731,7 @@ public final class PatchEngine {
             return methodMatcher;
         }
 
-        final List<Map<Integer, Class<?>>> maps = new ArrayList<>(allAdviceMaps);
+        final List<Map<Integer, TypeDescription>> maps = new ArrayList<>(allAdviceMaps);
         final List<Boolean> exactMatches = new ArrayList<>(allAdviceExactMatch);
         final int minParams = (minParameterCount != null) ? minParameterCount : 0;
         final boolean strict = strictMatch;
@@ -729,49 +741,43 @@ public final class PatchEngine {
             @Override
             public boolean matches(MethodDescription target) {
                 int targetParamCount = target.getParameters().size();
-                boolean allArgsMatch = false;
-                boolean result = false;
 
-                while (true) {
-                    if (noParam && targetParamCount == 0) {
-                        result = true;
-                        break;
-                    }
-                    if (strict && noParam && maps.isEmpty() && targetParamCount > 0) {
-                        result = false;
-                        break;
-                    }
-
-                    for (int i = 0; i < maps.size(); i++) {
-                        Map<Integer, Class<?>> argMap = maps.get(i);
-                        boolean exact = exactMatches.get(i);
-
-                        if (exact && targetParamCount != argMap.size()) continue;
-                        if (!exact && targetParamCount < argMap.size()) continue;
-                        if (!exact && targetParamCount < minParams) continue;
-
-                        allArgsMatch = true;
-                        for (Map.Entry<Integer, Class<?>> entry : argMap.entrySet()) {
-                            int idx = entry.getKey();
-                            if (idx >= targetParamCount) {
-                                allArgsMatch = false;
-                                break;
-                            }
-                            Class<?> expected = entry.getValue();
-                            if (expected == Object.class) continue;
-                            net.bytebuddy.description.type.TypeDescription actual = target.getParameters().get(idx).getType().asErasure();
-                            if (!actual.isAssignableTo(expected)) {
-                                allArgsMatch = false;
-                                break;
-                            }
-                        }
-                        if (allArgsMatch) break;
-                    }
-                    break;
+                // a no-arg advice matches a no-arg target (also with strictMatch)
+                if (noParam && targetParamCount == 0) {
+                    return true;
+                }
+                if (strict && noParam && maps.isEmpty() && targetParamCount > 0) {
+                    return false;
                 }
 
-                // result: a no-arg advice matched a no-arg target (strictMatch); it used to be ignored here
-                return result || allArgsMatch || (noParam && !strict && minParams == 0);
+                boolean allArgsMatch = false;
+                for (int i = 0; i < maps.size(); i++) {
+                    Map<Integer, TypeDescription> argMap = maps.get(i);
+                    boolean exact = exactMatches.get(i);
+
+                    if (exact && targetParamCount != argMap.size()) continue;
+                    if (!exact && targetParamCount < argMap.size()) continue;
+                    if (!exact && targetParamCount < minParams) continue;
+
+                    allArgsMatch = true;
+                    for (Map.Entry<Integer, TypeDescription> entry : argMap.entrySet()) {
+                        int idx = entry.getKey();
+                        if (idx >= targetParamCount) {
+                            allArgsMatch = false;
+                            break;
+                        }
+                        TypeDescription expected = entry.getValue();
+                        if (expected.represents(Object.class)) continue;
+                        TypeDescription actual = target.getParameters().get(idx).getType().asErasure();
+                        if (!isAssignableOrSameName(actual, expected)) {
+                            allArgsMatch = false;
+                            break;
+                        }
+                    }
+                    if (allArgsMatch) break;
+                }
+
+                return allArgsMatch || (noParam && !strict && minParams == 0);
             }
         });
     }

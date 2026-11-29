@@ -12,7 +12,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
+import io.github.karl3uwu.zombud.PatchChecker.Kind;
 import io.github.karl3uwu.zombud.SteamWorkshop.WorkshopItemID;
+import io.github.karl3uwu.zombud.api.Callbacks;
+import io.github.karl3uwu.zombud.core.Version;
 import io.github.karl3uwu.zombud.session.GameBuild;
 import io.github.karl3uwu.zombud.session.Session;
 import io.github.karl3uwu.zombud.session.SessionFile;
@@ -111,24 +114,24 @@ public final class SessionLoader {
 
         // Game build: read from Core.class bytes without loading it; else check once Core is up.
         lc.premainGameBuild = GameBuild.read(ClassLoader.getSystemClassLoader());
-        boolean buildKnown = !io.github.karl3uwu.zombud.core.Version.isUnknown(s.gameBuild());
+        boolean buildKnown = !Version.isUnknown(s.gameBuild());
         if (!buildKnown) {
             Logger.warn("Session mode: the session doesn't name the game build; it is not checked");
         }
         if (buildKnown && lc.premainGameBuild != null && !lc.premainGameBuild.equals(s.gameBuild())) {
             fail(lc, "game build is " + lc.premainGameBuild + " but the session was prepared for " + s.gameBuild(),
-                io.github.karl3uwu.zombud.PatchChecker.Kind.BUILD_MISMATCH);
+                Kind.BUILD_MISMATCH);
             lc.session = s; // keep the mod list and Lua info; only Java mods are off
             return true;
         }
         if (buildKnown && lc.premainGameBuild == null) {
             Logger.warn("Session mode: could not read the game build at premain; it is checked once the game starts");
-            io.github.karl3uwu.zombud.api.Callbacks.onGameInitComplete.register(SessionLoader::lateBuildCheck);
+            Callbacks.onGameInitComplete.register(SessionLoader::lateBuildCheck);
         }
 
         if (s.safeMode()) {
             Logger.info("Session mode: safe mode, Java mods are not loaded");
-            lc.patchReport.add(sessionEntry("", "", io.github.karl3uwu.zombud.PatchChecker.Kind.SESSION_ERROR,
+            lc.patchReport.add(sessionEntry("", "", Kind.SESSION_ERROR,
                 "safe mode: Java mods are not loaded", PatchReport.Action.ALL_JAVA_MODS_OFF));
             return true;
         }
@@ -145,13 +148,13 @@ public final class SessionLoader {
         for (Session.Mod m : s.mods()) {
             if (m.workshopId() != null && !m.java().isEmpty()) workshopIds.add(new WorkshopItemID(m.workshopId()));
         }
-        ModApprovals.ZBSContext zbsCtx = ModApprovals.loadZBSContext(workshopIds);
+        ModApprovals.ZBSContext zbsCtx = ModApprovals.loadZBSContextForSignatures(workshopIds);
 
         for (Session.Mod m : s.mods()) {
             for (Session.JavaJar j : m.java()) {
-                if (isNeverLoaded(j.pkg())) {
+                if (ModIdentity.isNeverLoadedAsMod(j.pkg())) {
                     if (ModIdentity.LEGACY_JAVA_PKG.equals(j.pkg())) {
-                        skip(lc, m, j, PatchChecker.Kind.NOT_APPROVED,
+                        skip(lc, m, j, Kind.NOT_APPROVED,
                             "upstream ZombieBuddy is never loaded as a mod; remove it from the session");
                     } else {
                         Logger.info("Session mode: " + j.jar() + " is " + ModIdentity.DISPLAY_NAME + " itself (already running as the agent)");
@@ -160,26 +163,42 @@ public final class SessionLoader {
                 }
                 Path jar = Path.of(j.jar());
                 if (!Files.isRegularFile(jar)) {
-                    skip(lc, m, j, io.github.karl3uwu.zombud.PatchChecker.Kind.JAR_MISSING, "jar not found");
+                    skip(lc, m, j, Kind.JAR_MISSING, "jar not found");
                     continue;
                 }
                 String hash = Utils.sha256Hex(jar);
                 if (hash == null || !hash.equalsIgnoreCase(j.sha256())) {
-                    skip(lc, m, j, io.github.karl3uwu.zombud.PatchChecker.Kind.SHA256_MISMATCH,
+                    skip(lc, m, j, Kind.SHA256_MISMATCH,
                         "sha256 is " + hash + ", the session expects " + j.sha256() + " (the jar changed after the launcher checked it)");
                     continue;
                 }
                 WorkshopItemID wsId = m.workshopId() != null ? new WorkshopItemID(m.workshopId()) : null;
                 ZBSVerifier.CheckResult zbs = ModApprovals.zbsCheck(jar, hash, wsId, zbsCtx);
-                if (ModApprovals.zbsBlocked(zbs)) {
-                    skip(lc, m, j, io.github.karl3uwu.zombud.PatchChecker.Kind.SIGNATURE_BLOCKED, zbs.blockReason());
+                ModApprovals.SignatureGate gate = ModApprovals.signatureGate(zbs);
+                if (gate == ModApprovals.SignatureGate.BLOCKED) {
+                    skip(lc, m, j, Kind.SIGNATURE_BLOCKED, zbs.blockReason()
+                        + (ModApprovals.zbsInvalidSignature(zbs) ? " (block_invalid_signatures is on)" : ""));
                     continue;
                 }
-                boolean approved = Boolean.TRUE.equals(decisions.get(hash))
+                if (gate == ModApprovals.SignatureGate.INVALID_NEEDS_EXPLICIT) {
+                    // Session mode has no prompt, so an invalid signature loads only when this exact jar was
+                    // explicitly approved as "load anyway as unsigned" before (in the game's approval dialog).
+                    // A plain approval, allow-all and trusted authors do not count.
+                    if (!decisions.isLoadAsUnsigned(hash)) {
+                        skip(lc, m, j, Kind.SIGNATURE_BLOCKED, zbs.blockReason()
+                            + " (the signature is invalid; it loads only after an explicit \"Load anyway as unsigned\""
+                            + " in the game's approval dialog)");
+                        continue;
+                    }
+                    Logger.warn("Session mode: loading " + j.jar() + " with an INVALID signature as unsigned (explicitly"
+                        + " approved as \"Load anyway as unsigned\" for sha256 " + hash + ")");
+                }
+                boolean approved = gate == ModApprovals.SignatureGate.INVALID_NEEDS_EXPLICIT
+                    || Boolean.TRUE.equals(decisions.get(hash))
                     || ModApprovals.POLICY_ALLOW_ALL.equals(lc.jarPolicy)
                     || (zbs.flags().hasAll(ModFlags.MF_SIGNED, ModFlags.MF_VALID) && ModApprovals.isAuthorTrusted(zbs.sid()));
                 if (!approved) {
-                    skip(lc, m, j, io.github.karl3uwu.zombud.PatchChecker.Kind.NOT_APPROVED, "needs approval in the launcher");
+                    skip(lc, m, j, Kind.NOT_APPROVED, "needs approval in the launcher");
                     continue;
                 }
 
@@ -187,16 +206,14 @@ public final class SessionLoader {
                 try {
                     canonical = jar.toRealPath();
                 } catch (IOException e) {
-                    skip(lc, m, j, io.github.karl3uwu.zombud.PatchChecker.Kind.JAR_MISSING, "cannot resolve path: " + e);
+                    skip(lc, m, j, Kind.JAR_MISSING, "cannot resolve path: " + e);
                     continue;
                 }
                 lc.jarModIds.put(canonical, m.id());
                 lc.jarLoadStatus.put(canonical, new Loader.JavaModLoadState(m.id(), canonical,
                     zbs.flags().with(ModFlags.MF_ACTIVE), "loaded (session)", hash, Boolean.TRUE));
-                if (!JarLoader.loadJar(canonical, j.pkg(), hash, Loader.Phase.PREMAIN) && lc.disabledJars.contains(canonical)) {
-                    continue; // PatchChecker turned it off; already in the report
-                }
-                if (!lc.disabledJars.contains(canonical)) {
+                // On failure (patch check or load) the status and report are set; MAIN must not retry it.
+                if (JarLoader.loadModJar(canonical, j.pkg(), hash, Loader.Phase.PREMAIN, m.id())) {
                     lc.sessionJars.add(new LoadedJar(m.id(), canonical, j.pkg(), hash));
                 }
             }
@@ -204,28 +221,22 @@ public final class SessionLoader {
         Logger.info("Session mode: " + lc.sessionJars.size() + " Java jar(s) loaded at premain");
     }
 
-    /** Our own package (the agent) and upstream ZombieBuddy's are never loaded as mods, same as in-game. */
-    public static boolean isNeverLoaded(String pkg) {
-        return ModIdentity.isNeverLoadedAsMod(pkg);
-    }
-
-    private static void skip(LoaderContext lc, Session.Mod m, Session.JavaJar j, PatchChecker.Kind kind, String why) {
+    private static void skip(LoaderContext lc, Session.Mod m, Session.JavaJar j, Kind kind, String why) {
         Logger.error("Session mode: not loading " + j.jar() + " of " + m.id() + ": " + why);
-        lc.patchReport.add(new PatchReport.Entry(m.id(), j.jar(), "", "", "", "", kind, why, false,
-            PatchReport.Action.MOD_DISABLED));
+        lc.patchReport.add(sessionEntry(m.id(), j.jar(), kind, why, PatchReport.Action.MOD_DISABLED));
     }
 
-    private static PatchReport.Entry sessionEntry(String modId, String jar, PatchChecker.Kind kind, String message,
+    private static PatchReport.Entry sessionEntry(String modId, String jar, Kind kind, String message,
                                                   PatchReport.Action action) {
         return new PatchReport.Entry(modId, jar, "", "", "", "", kind, message, false, action);
     }
 
     private static void fail(LoaderContext lc, String message) {
-        fail(lc, message, PatchChecker.Kind.SESSION_ERROR);
+        fail(lc, message, Kind.SESSION_ERROR);
     }
 
     /** Session mode without Java mods: log, report, stage file. */
-    private static void fail(LoaderContext lc, String message, PatchChecker.Kind kind) {
+    private static void fail(LoaderContext lc, String message, Kind kind) {
         lc.sessionError = message;
         Logger.error("Session mode: " + message + ". Starting without Java mods.");
         lc.patchReport.add(sessionEntry("", lc.sessionPath != null ? lc.sessionPath.toString() : "", kind, message,
@@ -247,7 +258,7 @@ public final class SessionLoader {
                     + "; Java mods were already loaded at startup. Restart from the launcher.";
                 lc.sessionError = msg;
                 Logger.error("Session mode: " + msg);
-                lc.patchReport.add(sessionEntry("", "", PatchChecker.Kind.BUILD_MISMATCH, msg, PatchReport.Action.WARNING));
+                lc.patchReport.add(sessionEntry("", "", Kind.BUILD_MISMATCH, msg, PatchReport.Action.WARNING));
                 stageLine("error " + msg);
                 Watermark.setMidLine("Game build changed since the launcher prepared this session. Restart from the launcher.");
                 lc.patchReport.publish();
@@ -287,7 +298,7 @@ public final class SessionLoader {
     static void onLoadMods() {
         LoaderContext lc = LoaderContext.current();
         for (LoadedJar j : lc.sessionJars) {
-            JarLoader.loadJar(j.jar(), j.pkg(), j.sha256(), Loader.Phase.MAIN);
+            JarLoader.loadModJar(j.jar(), j.pkg(), j.sha256(), Loader.Phase.MAIN, j.modId());
         }
     }
 

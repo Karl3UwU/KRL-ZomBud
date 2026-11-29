@@ -54,6 +54,8 @@ final class ImguiApprovalDialog {
     private static final int ALLOW_CHECK_MARK           = ImColor.rgb(0, 255, 0);
     private static final int DENY_CROSS_MARK            = ImColor.rgb(255, 0, 0);
     private static final int ALERT_TEXT                 = ImColor.rgb(236, 213, 82);
+    private static final int ROW_INVALID                = ImColor.rgba(170, 30, 30, 140);
+    private static final int DANGER_TEXT                = ImColor.rgb(255, 70, 70);
 
     private static final float BASE_FRAME_HEIGHT        = 19.0f; // vanilla UIFont.Small + 6
     private static final float DIALOG_W                 = 1024.0f;
@@ -89,6 +91,8 @@ final class ImguiApprovalDialog {
     private final String[] authorGroupKey;
     private final Set<String> authorsWithBannedMods;
     private final ImBoolean open    = new ImBoolean(true);
+    /** OK was clicked once with invalid-signature jars set to load: the next OK click confirms (this many). */
+    private int armedInvalidCount;
     private final AtomicReference<List<JarBatchApprovalProtocol.Entry>> result;
     private static float tableRowStartY;
     private static float tableRowHeight;
@@ -151,6 +155,16 @@ final class ImguiApprovalDialog {
         }
         drawWindowIconOverlay();
         centeredText("Review each Java mod before allowing it to load.");
+        if (anyInvalidOverridable()) {
+            ImGui.pushStyleColor(ImGuiCol.Text, DANGER_TEXT);
+            try {
+                ImGui.textWrapped(InvalidSignatureText.WARNING);
+                ImGui.textWrapped("Rows marked " + InvalidSignatureText.HEADING + " are denied unless you tick \""
+                    + InvalidSignatureText.LOAD_ANYWAY + "\" (the red tick in the Allow column).");
+            } finally {
+                ImGui.popStyleColor();
+            }
+        }
         ImGui.separator();
 
         if (ImGui.beginChild("##zb-imgui-approval-scroll", 0.0f, scaled(TABLE_SCROLL_H), true)) {
@@ -201,9 +215,18 @@ final class ImguiApprovalDialog {
         float persistY = Math.max(posY, buttonY - ImGui.getFrameHeight() - spacing);
         float persistX = Math.max(leftX, ImGui.getWindowWidth() - rightPad - persistRowW);
 
+        int invalidChosen = invalidChosenCount();
+        if (armedInvalidCount != 0 && armedInvalidCount != invalidChosen) {
+            armedInvalidCount = 0; // the choice changed after the first OK: ask again
+        }
         ImGui.setCursorPos(leftX, textY);
-        ImGui.textDisabled(forceDialogHint);
-        showTooltipIfHovered("Shows the approval dialog even for previously approved Java mods.");
+        if (armedInvalidCount > 0) {
+            ImGui.textColored(DANGER_TEXT, "Click \"" + okLabel + "\" again to " + InvalidSignatureText.LOAD_ANYWAY.toLowerCase(Locale.ROOT)
+                + " " + armedInvalidCount + " jar(s) with an INVALID signature.");
+        } else {
+            ImGui.textDisabled(forceDialogHint);
+            showTooltipIfHovered("Shows the approval dialog even for previously approved Java mods.");
+        }
 
         ImGui.setCursorPos(persistX, persistY);
         ImGui.text(persistLabel);
@@ -224,8 +247,15 @@ final class ImguiApprovalDialog {
         }
         ImGui.sameLine();
         if (clickableButton(okLabel, okW, buttonH)) {
-            result.compareAndSet(null, buildLines());
-            close();
+            if (invalidChosen > 0 && armedInvalidCount != invalidChosen) {
+                armedInvalidCount = invalidChosen; // first click only arms; see the red line above
+            } else {
+                result.compareAndSet(null, buildLines());
+                close();
+            }
+        }
+        if (armedInvalidCount > 0) {
+            showTooltipIfHovered(InvalidSignatureText.confirmLoad(armedInvalidCount));
         }
     }
 
@@ -369,7 +399,10 @@ final class ImguiApprovalDialog {
             return !Utils.isBlank(e.zbs.notice()) ? e.zbs.notice() : e.zbs.authorSteamId().toString();
         }
         if (e.zbs.invalid()) {
-            return "No";
+            return InvalidSignatureText.HEADING;
+        }
+        if (e.zbs.unverified()) {
+            return "Not verified";
         }
         if (e.zbs.unsigned()) {
             return "(unsigned)";
@@ -419,7 +452,7 @@ final class ImguiApprovalDialog {
         boolean zbsYes = e.zbs.valid();
         boolean zbsNo = e.zbs.invalid();
         boolean steamBanYes = e.steamBan != null;
-        int rowColor = steamBanYes || zbsNo ? ROW_BAD : (zbsYes ? ROW_OK : 0);
+        int rowColor = steamBanYes || e.hardBlocked() ? ROW_BAD : (zbsNo ? ROW_INVALID : (zbsYes ? ROW_OK : 0));
 
         tableRowHeight = rowHeight(e);
         ImGui.tableNextRow(0, tableRowHeight);
@@ -490,10 +523,15 @@ final class ImguiApprovalDialog {
             return;
         }
         if (e.zbs.invalid()) {
-            cellCenteredTextColored(1.0f, 0.25f, 0.25f, 1.0f, "Invalid signature");
-            if (!Utils.isBlank(e.zbs.notice())) {
-                showTooltipIfHovered(e.zbs.notice()); // should be called after text draw
-            }
+            cellCenteredTextColored(DANGER_TEXT, InvalidSignatureText.HEADING);
+            // should be called after text draw
+            showTooltipIfHovered((e.invalidSignatureOverridable() ? InvalidSignatureText.WARNING + "\n\n" : "")
+                + e.zbs.notice());
+            return;
+        }
+        if (e.zbs.unverified()) {
+            cellCenteredTextColored(ALERT_TEXT, "Not verified");
+            showTooltipIfHovered(e.zbs.notice());
             return;
         }
         if (e.zbs.unsigned()) {
@@ -523,7 +561,7 @@ final class ImguiApprovalDialog {
             allow[index].set(true);
             interactive = false;
         }
-        drawAllowCheckboxes(index, interactive);
+        drawAllowCheckboxes(index, interactive, entries.get(index).invalidSignatureOverridable());
     }
 
     private void drawTrustAuthor(int index, JarBatchApprovalProtocol.Entry e) {
@@ -548,18 +586,21 @@ final class ImguiApprovalDialog {
         showTooltipIfItemRectHovered(trustAuthorDisabledTooltip(e));
     }
 
-    private void drawAllowCheckboxes(int index, boolean interactive) {
+    private void drawAllowCheckboxes(int index, boolean interactive, boolean invalidOverridable) {
         float checkboxW = ImGui.getFrameHeight();
         float rowW = checkboxW * 2.0f + ImGui.getStyle().getItemSpacingX();
         centerNextItemVertically(ImGui.getFrameHeight());
         centerNextItem(rowW);
         ImGui.beginDisabled(!interactive);
         try {
-            if (clickableCheckboxValue("##allow-yes-" + index, allow[index].get(), "Yes", ALLOW_CHECK_MARK)) {
+            String yesTip = invalidOverridable ? InvalidSignatureText.LOAD_ANYWAY + "\n\n" + InvalidSignatureText.WARNING : "Yes";
+            String noTip = invalidOverridable ? InvalidSignatureText.DENY : "No";
+            if (clickableCheckboxValue("##allow-yes-" + index, allow[index].get(), yesTip,
+                    invalidOverridable ? DANGER_TEXT : ALLOW_CHECK_MARK)) {
                 allow[index].set(true);
             }
             ImGui.sameLine();
-            if (clickableCrossCheckbox("##allow-no-" + index, !allow[index].get(), "No")) {
+            if (clickableCrossCheckbox("##allow-no-" + index, !allow[index].get(), noTip)) {
                 allow[index].set(false);
             }
         } finally {
@@ -866,7 +907,23 @@ final class ImguiApprovalDialog {
     }
 
     private static boolean forceDeny(JarBatchApprovalProtocol.Entry e) {
-        return e.zbs.invalid() || e.steamBan != null;
+        return e.hardBlocked();
+    }
+
+    private boolean anyInvalidOverridable() {
+        for (JarBatchApprovalProtocol.Entry e : entries) {
+            if (e.invalidSignatureOverridable()) return true;
+        }
+        return false;
+    }
+
+    /** Rows with an invalid signature currently set to "load anyway as unsigned". */
+    private int invalidChosenCount() {
+        int n = 0;
+        for (int i = 0; i < entries.size(); i++) {
+            if (entries.get(i).invalidSignatureOverridable() && allow[i].get()) n++;
+        }
+        return n;
     }
 
     private boolean canTrustAuthor(JarBatchApprovalProtocol.Entry e) {
@@ -884,7 +941,7 @@ final class ImguiApprovalDialog {
             return "Cannot trust author: they have a banned mod in this batch.";
         }
         if (e.zbs.invalid()) {
-            return "Cannot trust author: signature is invalid.";
+            return InvalidSignatureText.NO_TRUST;
         }
         if (e.zbs.unsigned()) {
             return "Cannot trust author: mod is unsigned.";

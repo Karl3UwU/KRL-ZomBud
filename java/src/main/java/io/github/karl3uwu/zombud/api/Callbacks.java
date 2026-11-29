@@ -3,6 +3,8 @@ import io.github.karl3uwu.zombud.Logger;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 // not 'Events' to not mix stuff with PZ API
 public final class Callbacks {
@@ -21,13 +23,17 @@ public final class Callbacks {
         FREQUENT // for callbacks that can be fired multiple times per frame (e.g. onRender)
     }
 
-    /** A single-fire Callback that can have multiple listeners. */
+    /**
+     * A named hook with any number of listeners. A {@code ONCE} callback runs its listeners at most once, even when
+     * {@link #run} is called again or from several threads; {@code MANY} and {@code FREQUENT} callbacks run them on
+     * every {@link #run}.
+     */
     public static final class Callback {
         private final String name;
         private final CBType type;
         private final List<Runnable> callbacks = new CopyOnWriteArrayList<>();
-        private boolean fired = false;
-        private int errCount = 0;
+        private final AtomicBoolean fired = new AtomicBoolean(false);
+        private final AtomicInteger errCount = new AtomicInteger();
 
         private Callback(String name, CBType type) {
             this.name = name;
@@ -41,8 +47,7 @@ public final class Callbacks {
         }
 
         public void run() {
-            if (fired && type == CBType.ONCE) return;
-            fired = true;
+            if (fired.getAndSet(true) && type == CBType.ONCE) return;
 
             if (type != CBType.FREQUENT) {
                 Logger.info("Running " + callbacks.size() + " callbacks for " + name);
@@ -52,10 +57,10 @@ public final class Callbacks {
                 try {
                     callback.run();
                 } catch (Throwable t) {
-                    errCount++;
-                    if (errCount < 50) {
+                    int errors = errCount.incrementAndGet();
+                    if (errors < 50) {
                         Logger.printStackTrace(t);
-                    } else if (errCount == 50) {
+                    } else if (errors == 50) {
                         Logger.error("Too many errors in " + name + " callbacks; suppressing further error logs.");
                     }
                 }
