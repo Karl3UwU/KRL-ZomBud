@@ -93,11 +93,8 @@ jar {
     }
 }
 
-// The signed known-authors registry, bundled byte-for-byte (no filtering). KnownAuthors reads only this copy
-// and verifies its signature; nothing is downloaded at runtime. authors.json itself is never modified by the build.
-processResources {
-    from(file('../authors.json'))
-}
+// The signed known-authors registry (authors.json) is bundled byte-for-byte by krl-core (core/build.gradle), whose
+// classes and resources go into this jar; KnownAuthors reads that copy and verifies its signature.
 
 shadowJar {
     archiveBaseName.set(MOD_ID)

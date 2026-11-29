@@ -229,6 +229,15 @@ public final class Approvals {
         if (last == null) entries.add(e);
     }
 
+    /**
+     * Records the explicit "Load anyway as unsigned" allow for a jar whose signature is invalid: like
+     * {@link #decide} with allow, plus {@code load_as_unsigned: true} on the entry. Call {@link #save()} to write.
+     */
+    public void decideLoadAsUnsigned(String modId, Long workshopId, String sha256) {
+        decide(modId, workshopId, sha256, true);
+        decidingEntry(sha256).loadAsUnsigned = Boolean.TRUE;
+    }
+
     /** The current time as written in {@code time}: ISO-8601 UTC, whole seconds. */
     public static String now() {
         return Instant.now().truncatedTo(ChronoUnit.SECONDS).toString();

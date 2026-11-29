@@ -1,14 +1,30 @@
 package io.github.karl3uwu.zombud.launcher;
 
 import java.awt.Component;
+import java.awt.Cursor;
+import java.awt.SecondaryLoop;
+import java.awt.Toolkit;
 import java.nio.file.Path;
-import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
+import javax.swing.BorderFactory;
+import javax.swing.Box;
+import javax.swing.BoxLayout;
+import javax.swing.JCheckBox;
+import javax.swing.JComponent;
+import javax.swing.JLabel;
 import javax.swing.JOptionPane;
+import javax.swing.JPanel;
+import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
+
+import io.github.karl3uwu.zombud.core.InvalidSignatureText;
 
 import io.github.karl3uwu.zombud.core.ModListFile;
 import io.github.karl3uwu.zombud.core.ModPresets;
@@ -16,8 +32,9 @@ import io.github.karl3uwu.zombud.core.Resolver;
 
 /**
  * What the home screen's buttons do: continue a save or host a server, play a pack, pick mods for a new game or a
- * join, and take a mod out of a save. Every launch goes through {@link #prepare}: resolve, refuse on errors, ask
- * for the Java mods' approval. Runs on the EDT (it shows dialogs); a launch ends in {@code finish}.
+ * join, and take a mod out of a save. Every launch goes through {@link #prepare}: resolve, refuse on errors, check
+ * the Java jars' signatures (off the EDT), ask for the Java mods' approval. Runs on the EDT (it shows dialogs); a
+ * launch ends in {@code finish}.
  */
 final class LaunchFlow {
     private final HomeModel model;
@@ -79,7 +96,7 @@ final class LaunchFlow {
         }
     }
 
-    /** Resolve, ask for approvals, refuse on errors. Null = don't launch. */
+    /** Resolve, check signatures, ask for approvals, refuse on errors. Null = don't launch. */
     LaunchRequest prepare(List<String> ids, LaunchRequest.Intent intent, String label, List<String> extraArgs) {
         ModCatalog catalog = model.catalog();
         Resolver.Resolution r = catalog.resolve(ids);
@@ -89,20 +106,16 @@ final class LaunchFlow {
             JOptionPane.showMessageDialog(parent.get(), sb.toString(), "KRL ZomBud", JOptionPane.WARNING_MESSAGE);
             return null;
         }
-        List<Resolver.Jar> pending = r.jarsNeedingApproval();
-        if (!pending.isEmpty()) {
-            List<String[]> lines = new ArrayList<>();
-            for (Resolver.Jar j : pending) {
-                Resolver.Entry owner = r.entries().stream().filter(e -> e.jars().contains(j)).findFirst().orElse(null);
-                lines.add(new String[] {owner != null && owner.mod() != null ? owner.mod().displayName() : j.pkg(),
-                    j.path().getFileName().toString(), j.sha256().substring(0, 12)});
-            }
-            Object[] options = {"Allow", "Don't allow", "Cancel"};
-            int choice = JOptionPane.showOptionDialog(parent.get(), approvalMessage(lines), "Allow Java mods?",
-                JOptionPane.YES_NO_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE, null, options, options[2]);
-            if (choice != 0 && choice != 1) return null;
+        // .zbs signatures (the same check the agent makes in the game): may fetch an author's key from Steam
+        Resolver.Resolution unchecked = r;
+        offEdt(parent.get(), () -> catalog.verifySignatures(unchecked));
+        r = catalog.resolve(ids);
+        ApprovalPrompt prompt = ApprovalPrompt.of(r);
+        if (!prompt.isEmpty()) {
+            ApprovalPrompt.Outcome outcome = ask(prompt);
+            if (outcome == null) return null;
             try {
-                catalog.decide(r, pending, choice == 0);
+                catalog.apply(r, outcome);
             } catch (Exception e) {
                 JOptionPane.showMessageDialog(parent.get(), "Couldn't save your choice: " + e.getMessage()
                     + "\nThe game starts without those mods' Java part.", "KRL ZomBud", JOptionPane.WARNING_MESSAGE);
@@ -113,23 +126,97 @@ final class LaunchFlow {
     }
 
     /**
-     * The approval prompt's text: why it asks, then one line per jar ({mod name, jar file name, first 12 hex of its
-     * sha256}): the name in Bone, file and hash muted.
+     * Runs {@code work} on a background thread while the EDT keeps painting (a secondary event loop), then returns.
+     * Off the EDT (tests) it just runs it.
      */
-    static String approvalMessage(List<String[]> jars) {
-        StringBuilder sb = new StringBuilder("<html><div style='width:460px'><b>These mods include Java code.</b><br>"
-            + "<span style='color:" + Theme.hex(Theme.MUTED) + "'>Java mods run with full access to your computer, like any program "
-            + "you install. Allow them only if you trust their authors.</span><br><br>");
-        for (String[] j : jars) {
-            sb.append("<span style='color:").append(Theme.hex(Theme.HAZARD)).append("'>●</span>&nbsp; <b>").append(HomeWindow.esc(j[0]))
-                .append("</b>&nbsp;&nbsp;<span style='color:").append(Theme.hex(Theme.MUTED)).append("'>")
-                .append(HomeWindow.esc(j[1])).append(", sha256 ").append(HomeWindow.esc(j[2])).append("...</span><br>");
+    static void offEdt(Component busy, Runnable work) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            work.run();
+            return;
         }
-        // The launcher can't verify .zbs signatures; the agent does, and in a launcher session it skips a jar whose
-        // signature is invalid unless it was explicitly approved as "Load anyway as unsigned" in the game's dialog.
-        sb.append("<br><span style='color:").append(Theme.hex(Theme.MUTED)).append("'>Signatures are checked when the game "
-            + "starts. A jar whose signature is invalid is not loaded, even if you allow it here.</span>");
-        return sb.append("</div></html>").toString();
+        SecondaryLoop loop = Toolkit.getDefaultToolkit().getSystemEventQueue().createSecondaryLoop();
+        Cursor before = busy != null ? busy.getCursor() : null;
+        if (busy != null) busy.setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
+        Thread t = new Thread(() -> {
+            try {
+                work.run();
+            } catch (RuntimeException e) {
+                // a jar whose check failed stays "not checked": the agent checks it again in the game
+            } finally {
+                // posted to the EDT, so it can only run once the loop below has been entered
+                SwingUtilities.invokeLater(loop::exit);
+            }
+        }, "krl-signature-check");
+        t.setDaemon(true);
+        t.start();
+        loop.enter();
+        if (busy != null) busy.setCursor(before);
+    }
+
+    /** Shows the prompt until it is answered; null = cancel. A "load anyway as unsigned" needs a second yes. */
+    private ApprovalPrompt.Outcome ask(ApprovalPrompt prompt) {
+        boolean onlyBlocked = prompt.rows().isEmpty();
+        while (true) {
+            Map<Resolver.Jar, JCheckBox> boxes = new LinkedHashMap<>();
+            JComponent panel = approvalPanel(prompt, boxes);
+            Object[] options = onlyBlocked ? new Object[] {"Continue", "Cancel"} : new Object[] {"Allow", "Don't allow", "Cancel"};
+            int choice = JOptionPane.showOptionDialog(parent.get(), panel, "Allow Java mods?", JOptionPane.DEFAULT_OPTION,
+                JOptionPane.WARNING_MESSAGE, null, options, options[options.length - 1]);
+            ApprovalPrompt.Choice c = choice == 0 ? ApprovalPrompt.Choice.ALLOW
+                : choice == 1 && !onlyBlocked ? ApprovalPrompt.Choice.DENY : ApprovalPrompt.Choice.CANCEL;
+            if (c == ApprovalPrompt.Choice.CANCEL) return null;
+            Set<Resolver.Jar> ticked = new LinkedHashSet<>();
+            boxes.forEach((jar, box) -> {
+                if (box.isSelected()) ticked.add(jar);
+            });
+            boolean confirmed = false;
+            if (ApprovalPrompt.needsConfirmation(c, ticked)) {
+                Object[] second = {InvalidSignatureText.LOAD_ANYWAY, "Go back"};
+                int k = JOptionPane.showOptionDialog(parent.get(), InvalidSignatureText.confirmLoad(ticked.size()),
+                    "KRL ZomBud — " + InvalidSignatureText.HEADING, JOptionPane.DEFAULT_OPTION, JOptionPane.ERROR_MESSAGE,
+                    null, second, second[1]);
+                if (k != 0) continue; // back to the prompt
+                confirmed = true;
+            }
+            return prompt.decide(c, ticked, confirmed);
+        }
+    }
+
+    /**
+     * The prompt's body: why it asks, one line per jar, and for a jar whose signature is invalid a red
+     * "Load anyway as unsigned" box (not ticked). The boxes are put in {@code boxes}, keyed by jar.
+     */
+    static JComponent approvalPanel(ApprovalPrompt prompt, Map<Resolver.Jar, JCheckBox> boxes) {
+        JPanel p = new JPanel();
+        p.setOpaque(false);
+        p.setLayout(new BoxLayout(p, BoxLayout.Y_AXIS));
+        p.add(left(new JLabel(prompt.intro())));
+        for (ApprovalPrompt.Row row : prompt.rows()) {
+            p.add(Box.createVerticalStrut(8));
+            p.add(left(new JLabel(ApprovalPrompt.rowLabel(row))));
+            if (row.invalid()) {
+                JCheckBox box = new JCheckBox(InvalidSignatureText.LOAD_ANYWAY, false);
+                box.setForeground(Theme.BLOOD);
+                box.setOpaque(false);
+                box.setToolTipText("<html><div style='width:360px'>" + HomeWindow.esc(InvalidSignatureText.WARNING) + "</div></html>");
+                box.setBorder(BorderFactory.createEmptyBorder(2, 18, 0, 0));
+                boxes.put(row.jar(), box);
+                p.add(left(box));
+            }
+        }
+        for (ApprovalPrompt.Row row : prompt.blocked()) {
+            p.add(Box.createVerticalStrut(8));
+            p.add(left(new JLabel(ApprovalPrompt.rowLabel(row))));
+        }
+        p.add(Box.createVerticalStrut(10));
+        p.add(left(new JLabel("<html><div style='width:480px'><span style='color:" + Theme.hex(Theme.MUTED) + "'>Signatures "
+            + "were checked just now; the game checks every jar again when it starts.</span></div></html>")));
+        return p;
+    }
+
+    private static JComponent left(JComponent c) {
+        c.setAlignmentX(Component.LEFT_ALIGNMENT);
+        return c;
     }
 
     /** The mod picker, then launch: a new game, or joining {@code joinAddress}. {@code start} null = last used set. */

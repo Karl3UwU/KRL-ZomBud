@@ -107,8 +107,8 @@ public final class PatchReport {
         if (mods.isEmpty()) return null;
         String names = String.join(", ", mods);
         return mods.size() == 1
-            ? "1 Java mod was turned off because the game changed: " + names + ". See " + FILE_NAME + "."
-            : mods.size() + " Java mods were turned off because the game changed: " + names + ". See " + FILE_NAME + ".";
+            ? "1 Java mod was turned off: " + names + ". See " + FILE_NAME + "."
+            : mods.size() + " Java mods were turned off: " + names + ". See " + FILE_NAME + ".";
     }
 
     Map<String, Object> toJsonTree() {

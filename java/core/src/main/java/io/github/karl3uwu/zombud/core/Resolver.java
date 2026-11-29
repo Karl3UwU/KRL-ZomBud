@@ -10,7 +10,9 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * Turns a requested mod list (a save's mods.txt, a server's Mods=, a picked set) into what a launch loads: missing
@@ -35,6 +37,8 @@ public final class Resolver {
         JAR_MISSING("Java jar missing"),
         NEEDS_APPROVAL("Java part needs your approval"),
         BLOCKED("Java part blocked"),
+        SIGNATURE_INVALID("signature invalid"),
+        SIGNATURE_BLOCKED("Java part blocked: invalid signature"),
         LOAD_ORDER("load order conflict");
 
         public final String label;
@@ -46,8 +50,57 @@ public final class Resolver {
 
     public record Problem(String modId, Kind kind, Severity severity, String message) {}
 
-    /** A Java jar the session should load (approval may still be needed). */
-    public record Jar(Path path, String sha256, String pkg, Boolean approved) {}
+    /** What the launcher found out about a jar's {@code .zbs} signature before launch. */
+    public enum SigState {
+        /** Not looked at (no signature check configured). */
+        NOT_CHECKED,
+        /** No {@code .zbs} next to the jar. */
+        UNSIGNED,
+        VALID,
+        /** Signed, but the author's key couldn't be fetched (offline, Steam rate limit): normal approval rules. */
+        UNVERIFIED,
+        /** Signed, and the signature is genuinely invalid: loads only after an explicit "Load anyway as unsigned". */
+        INVALID
+    }
+
+    /** @param detail why (for INVALID / UNVERIFIED), or the signer; may be empty */
+    public record SigInfo(SigState state, String detail) {
+        public static final SigInfo NOT_CHECKED = new SigInfo(SigState.NOT_CHECKED, "");
+
+        public SigInfo {
+            state = state != null ? state : SigState.NOT_CHECKED;
+            detail = detail != null ? detail : "";
+        }
+    }
+
+    /**
+     * Signature input for {@link #resolve}.
+     *
+     * @param lookup         (jar path, sha256) -> what its signature check found
+     * @param loadAsUnsigned sha256 -> the approvals file has an explicit "Load anyway as unsigned" allow for it
+     * @param blockInvalid   {@code block_invalid_signatures}: an invalid signature blocks the jar outright
+     */
+    public record Signatures(BiFunction<Path, String, SigInfo> lookup, Predicate<String> loadAsUnsigned, boolean blockInvalid) {
+        public static final Signatures NONE = new Signatures((p, s) -> SigInfo.NOT_CHECKED, s -> false, false);
+    }
+
+    /**
+     * A Java jar the session should load (approval may still be needed). For a jar whose signature is invalid,
+     * {@code approved} is TRUE only for an explicit "Load anyway as unsigned" allow of that exact hash.
+     */
+    public record Jar(Path path, String sha256, String pkg, Boolean approved, SigInfo sig) {
+        public Jar {
+            sig = sig != null ? sig : SigInfo.NOT_CHECKED;
+        }
+
+        public Jar(Path path, String sha256, String pkg, Boolean approved) {
+            this(path, sha256, pkg, approved, SigInfo.NOT_CHECKED);
+        }
+
+        public boolean signatureInvalid() {
+            return sig.state() == SigState.INVALID;
+        }
+    }
 
     /**
      * @param mod      null when not installed
@@ -90,6 +143,7 @@ public final class Resolver {
     private final String loaderVersion;
     private final Function<Path, String> sha256;
     private final Function<String, Boolean> approval;
+    private final Signatures signatures;
 
     /**
      * @param sha256   jar path -> SHA-256 hex (callers cache it)
@@ -97,11 +151,18 @@ public final class Resolver {
      */
     public Resolver(Map<String, InstalledMod> installed, String gameBuild, String loaderVersion,
                     Function<Path, String> sha256, Function<String, Boolean> approval) {
+        this(installed, gameBuild, loaderVersion, sha256, approval, Signatures.NONE);
+    }
+
+    /** As above, with what the signature checks found ({@link Signatures}). */
+    public Resolver(Map<String, InstalledMod> installed, String gameBuild, String loaderVersion,
+                    Function<Path, String> sha256, Function<String, Boolean> approval, Signatures signatures) {
         this.installed = installed;
         this.gameBuild = gameBuild;
         this.loaderVersion = loaderVersion;
         this.sha256 = sha256;
         this.approval = approval;
+        this.signatures = signatures != null ? signatures : Signatures.NONE;
     }
 
     public Resolution resolve(List<String> requested) {
@@ -212,7 +273,9 @@ public final class Resolver {
             return;
         }
         String pkg = info.javaPkgName();
-        if (pkg != null && (pkg.equals(OWN_PKG) || pkg.startsWith(OWN_PKG + ".") || pkg.equals(UPSTREAM_PKG) || pkg.startsWith(UPSTREAM_PKG + "."))) {
+        // Only KRL ZomBud's own package (exactly) is skipped: subpackages such as the KRL DevTools mod
+        // (io.github.karl3uwu.zombud.devtools) are real mods. Same rule as the agent's ModIdentity.isNeverLoadedAsMod.
+        if (pkg != null && (pkg.equals(OWN_PKG) || pkg.equals(UPSTREAM_PKG) || pkg.startsWith(UPSTREAM_PKG + "."))) {
             if (pkg.startsWith(UPSTREAM_PKG)) {
                 ps.add(new Problem(m.id(), Kind.MADE_FOR_ZOMBIEBUDDY, Severity.WARNING,
                     name + " is upstream ZombieBuddy, which isn't meant to run together with KRL ZomBud: its Java part never"
@@ -233,7 +296,31 @@ public final class Resolver {
             ps.add(new Problem(m.id(), Kind.JAR_MISSING, Severity.WARNING, name + "'s Java jar can't be read: its Java part won't load."));
             return;
         }
+        Path abs = path.toAbsolutePath().normalize();
+        SigInfo sig = signatures.lookup().apply(abs, sha);
+        if (sig == null) sig = SigInfo.NOT_CHECKED;
         Boolean ok = approval.apply(sha);
+        if (sig.state() == SigState.INVALID) {
+            // Same rules as the agent (doc/SecurityModel.md): with block_invalid_signatures it never loads; otherwise
+            // only an explicit "Load anyway as unsigned" for this exact hash counts, never a plain earlier allow.
+            if (signatures.blockInvalid()) {
+                ps.add(new Problem(m.id(), Kind.SIGNATURE_BLOCKED, Severity.WARNING, name + "'s Java part is blocked: its signature is"
+                    + " INVALID and \"Hard-block mods with an invalid signature\" is on. Its Lua part still loads."));
+                return;
+            }
+            if (Boolean.FALSE.equals(ok)) {
+                ps.add(new Problem(m.id(), Kind.BLOCKED, Severity.WARNING, name + "'s Java part is blocked (you denied this jar). Its Lua part still loads."));
+                return;
+            }
+            ok = signatures.loadAsUnsigned().test(sha) ? Boolean.TRUE : null;
+            ps.add(new Problem(m.id(), Kind.SIGNATURE_INVALID, Severity.WARNING, ok == null
+                ? name + "'s Java jar has an INVALID signature: it may have been modified or tampered with. It loads only if you"
+                    + " choose \"" + InvalidSignatureText.LOAD_ANYWAY + "\" before launch."
+                : name + "'s Java jar has an INVALID signature; it loads as unsigned because you chose \""
+                    + InvalidSignatureText.LOAD_ANYWAY + "\" for this exact jar."));
+            js.add(new Jar(abs, sha, pkg, ok, sig));
+            return;
+        }
         if (Boolean.FALSE.equals(ok)) {
             ps.add(new Problem(m.id(), Kind.BLOCKED, Severity.WARNING, name + "'s Java part is blocked (you denied this jar). Its Lua part still loads."));
             return;
@@ -241,7 +328,7 @@ public final class Resolver {
         if (ok == null) {
             ps.add(new Problem(m.id(), Kind.NEEDS_APPROVAL, Severity.WARNING, name + " has a Java part that needs your approval before launch."));
         }
-        js.add(new Jar(path.toAbsolutePath().normalize(), sha, pkg, ok));
+        js.add(new Jar(abs, sha, pkg, ok, sig));
     }
 
     /**
