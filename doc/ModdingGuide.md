@@ -400,7 +400,7 @@ cp build/libs/YourMod.jar ~/Zomboid/mods/YourMod/[version]/media/java/
 
 ## Signing Your Mod (Optional)
 
-KRL ZomBud supports **ZBS signatures** - Ed25519 cryptographic signatures that verify mod authorship. When a signed mod is loaded, KRL ZomBud can verify that the JAR was signed by the author whose public key is published on their Steam profile.
+KRL ZomBud supports **ZBS signatures** - Ed25519 cryptographic signatures that verify mod authorship. When a signed mod is loaded, KRL ZomBud can verify that the JAR was signed by the author whose public key is published on their Steam profile, and, for a Workshop mod, that this author is the account that uploaded the item. There is no central author registry: your Steam profile is the only place your key is read from (plus a local cache of keys that verified before).
 
 For the trust model and limitations of signing, see [Mod Signing](ModSigning.md).
 
@@ -462,7 +462,7 @@ Add to Steam profile: JavaModZBS:cafebabe0123456789abcdef0123456789abcdef0123456
 BUILD SUCCESSFUL in 1s
 ```
 
-Add the `JavaModZBS:...` string to your Steam profile summary (one-time setup). This publishes your public key so users can verify your signatures.
+Add the `JavaModZBS:...` string to your Steam profile summary (one-time setup). This publishes your public key so users can verify your signatures. Use the same Steam account for `zbsSteamID64` and for uploading the mod to the Workshop: a Workshop mod signed by any other account is treated as invalidly signed.
 
 **Files produced:**
 - `YourMod.jar` - The mod JAR

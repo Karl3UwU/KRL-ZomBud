@@ -72,15 +72,6 @@ class ZbsVerifierTest {
         return jar;
     }
 
-    /** An authors.json listing {@code sid} with {@code authorKey}, signed with {@code registryKey}. */
-    static String registryBody(Key registryKey, long sid, String authorKey) throws Exception {
-        String unsigned = "{\n  \"updated_at\": \"2026-11-30T00:00:00Z\",\n  \"authors\": [\n    {\"name\":\"Tester\",\"id\":" + sid
-            + ",\"keys\":[\"" + authorKey + "\"]}\n  ],\n  \"signature\": \"\"\n}\n";
-        String hash = HEX.formatHex(MessageDigest.getInstance("SHA-256").digest(unsigned.getBytes(StandardCharsets.UTF_8)));
-        String sig = sign(registryKey, ("ZBAuthors:" + hash).getBytes(StandardCharsets.UTF_8));
-        return unsigned.replace("\"signature\": \"\"", "\"signature\": \"" + sig + "\"");
-    }
-
     static final ZbsVerifier.KeyFetcher NO_FETCH = sid -> {
         throw new AssertionError("must not fetch for " + sid);
     };
@@ -88,28 +79,26 @@ class ZbsVerifierTest {
     // ---- tests ---------------------------------------------------------------------------------------------------
 
     @Test
-    void validWithRegistryKey() throws Exception {
-        Key author = newKey(), reg = newKey();
-        AuthorRegistry registry = AuthorRegistry.fromBody(registryBody(reg, AUTHOR, author.pubHex()), reg.pubHex(), SigLog.NONE);
-        assertEquals(List.of(author.pubHex()), registry.keysFor(AUTHOR));
+    void validWithProfileKey_isRemembered() throws Exception {
+        Key author = newKey();
         Path jar = signedJar(tmp, "a.jar", AUTHOR, author);
         VerifiedKeyCache cache = new VerifiedKeyCache(tmp.resolve("keys.json"), SigLog.NONE);
 
-        ZbsVerifier.Result r = ZbsVerifier.verify(ZbsVerifier.zbsPathFor(jar), sha256(jar).toUpperCase(), null,
-            registry::keysFor, cache, NO_FETCH);
+        ZbsVerifier.Result r = ZbsVerifier.verify(ZbsVerifier.zbsPathFor(jar), sha256(jar).toUpperCase(), null, cache,
+            sid -> List.of(author.pubHex().toUpperCase()));
         assertEquals(ZbsVerifier.Kind.VALID, r.kind());
         assertEquals(AUTHOR, r.sid());
-        assertFalse(Files.exists(cache.file()), "registry keys are not cached");
+        assertEquals(List.of(author.pubHex()), cache.get(AUTHOR), "a profile key that verified is cached (lower case)");
     }
 
     @Test
-    void invalidWithRegistryKey() throws Exception {
-        Key author = newKey(), other = newKey(), reg = newKey();
-        AuthorRegistry registry = AuthorRegistry.fromBody(registryBody(reg, AUTHOR, author.pubHex()), reg.pubHex(), SigLog.NONE);
-        Path jar = signedJar(tmp, "a.jar", AUTHOR, other); // claims the registry author, signed by someone else
+    void invalidAgainstProfileKey_andUploaderBinding() throws Exception {
+        Key author = newKey(), other = newKey();
+        ZbsVerifier.KeyFetcher profile = sid -> List.of(author.pubHex());
+        Path jar = signedJar(tmp, "a.jar", AUTHOR, other); // claims the author, signed by someone else
 
-        ZbsVerifier.Result r = ZbsVerifier.verify(ZbsVerifier.zbsPathFor(jar), sha256(jar), null, registry::keysFor,
-            ZbsVerifier.KeyCache.NONE, NO_FETCH);
+        ZbsVerifier.Result r = ZbsVerifier.verify(ZbsVerifier.zbsPathFor(jar), sha256(jar), null,
+            ZbsVerifier.KeyCache.NONE, profile);
         assertEquals(ZbsVerifier.Kind.INVALID, r.kind());
         assertTrue(r.signatureInvalid());
         assertFalse(r.unverifiedTransient());
@@ -119,11 +108,28 @@ class ZbsVerifierTest {
         // a changed jar under the right key is invalid too
         Path good = signedJar(tmp, "b.jar", AUTHOR, author);
         assertEquals(ZbsVerifier.Kind.INVALID, ZbsVerifier.verify(ZbsVerifier.zbsPathFor(good), "0".repeat(64), null,
-            registry::keysFor, ZbsVerifier.KeyCache.NONE, NO_FETCH).kind());
-        // the signer must be the Workshop uploader when one is known
+            ZbsVerifier.KeyCache.NONE, profile).kind());
+        // the signer must be the Workshop uploader when one is known, checked before any key lookup
         ZbsVerifier.Result wrongUploader = ZbsVerifier.verify(ZbsVerifier.zbsPathFor(good), sha256(good), AUTHOR + 1,
-            registry::keysFor, ZbsVerifier.KeyCache.NONE, NO_FETCH);
+            ZbsVerifier.KeyCache.NONE, NO_FETCH);
+        assertEquals(ZbsVerifier.Kind.INVALID, wrongUploader.kind());
         assertEquals("Declared SteamID64 does not match Workshop item uploader.", wrongUploader.detailedMessage());
+        // the right uploader is fine
+        assertEquals(ZbsVerifier.Kind.VALID, ZbsVerifier.verify(ZbsVerifier.zbsPathFor(good), sha256(good), AUTHOR,
+            ZbsVerifier.KeyCache.NONE, profile).kind());
+    }
+
+    @Test
+    void staleCachedKey_profileHasTheNewOne_isValid_andBothAreKept() throws Exception {
+        Key oldKey = newKey(), newKey = newKey();
+        VerifiedKeyCache cache = new VerifiedKeyCache(tmp.resolve("keys.json"), SigLog.NONE);
+        cache.remember(AUTHOR, oldKey.pubHex());
+        Path jar = signedJar(tmp, "a.jar", AUTHOR, newKey);
+
+        ZbsVerifier.Result r = ZbsVerifier.verify(ZbsVerifier.zbsPathFor(jar), sha256(jar), null, cache,
+            sid -> List.of(newKey.pubHex()));
+        assertEquals(ZbsVerifier.Kind.VALID, r.kind());
+        assertTrue(cache.get(AUTHOR).containsAll(List.of(oldKey.pubHex(), newKey.pubHex())), cache.get(AUTHOR).toString());
     }
 
     @Test
@@ -134,7 +140,7 @@ class ZbsVerifierTest {
 
         // first time: the key comes from the profile and is remembered
         VerifiedKeyCache cache = new VerifiedKeyCache(keys, SigLog.NONE);
-        ZbsVerifier.Result r = ZbsVerifier.verify(ZbsVerifier.zbsPathFor(jar), sha256(jar), null, sid -> List.of(), cache,
+        ZbsVerifier.Result r = ZbsVerifier.verify(ZbsVerifier.zbsPathFor(jar), sha256(jar), null, cache,
             sid -> List.of(author.pubHex()));
         assertEquals(ZbsVerifier.Kind.VALID, r.kind());
         assertTrue(Files.readString(keys).contains(author.pubHex()));
@@ -143,11 +149,11 @@ class ZbsVerifierTest {
         VerifiedKeyCache again = new VerifiedKeyCache(keys, SigLog.NONE);
         assertEquals(List.of(author.pubHex()), again.get(AUTHOR));
         assertEquals(ZbsVerifier.Kind.VALID, ZbsVerifier.verify(ZbsVerifier.zbsPathFor(jar), sha256(jar), null,
-            sid -> List.of(), again, NO_FETCH).kind());
+            again, NO_FETCH).kind());
 
         // a cached key that doesn't match while Steam is unreachable: invalid, not "offline"
         Path tampered = signedJar(tmp, "t.jar", AUTHOR, newKey());
-        ZbsVerifier.Result bad = ZbsVerifier.verify(ZbsVerifier.zbsPathFor(tampered), sha256(tampered), null, sid -> List.of(),
+        ZbsVerifier.Result bad = ZbsVerifier.verify(ZbsVerifier.zbsPathFor(tampered), sha256(tampered), null,
             again, sid -> {
                 throw new IOException("offline");
             });
@@ -177,7 +183,7 @@ class ZbsVerifierTest {
         Path jar = signedJar(tmp, "a.jar", AUTHOR, newKey());
 
         long t0 = System.nanoTime();
-        ZbsVerifier.Result r = ZbsVerifier.verify(ZbsVerifier.zbsPathFor(jar), sha256(jar), null, sid -> List.of(),
+        ZbsVerifier.Result r = ZbsVerifier.verify(ZbsVerifier.zbsPathFor(jar), sha256(jar), null,
             ZbsVerifier.KeyCache.NONE, fetcher);
         long ms = (System.nanoTime() - t0) / 1_000_000;
         assertEquals(ZbsVerifier.Kind.ERROR, r.kind());
@@ -203,7 +209,7 @@ class ZbsVerifierTest {
         SteamHttp.ProfileKeys fetcher = new SteamHttp.ProfileKeys(base, Duration.ofSeconds(2), Duration.ofSeconds(2),
             Duration.ofSeconds(3), Duration.ZERO, SigLog.NONE);
         Path jar = signedJar(tmp, "a.jar", AUTHOR, newKey());
-        ZbsVerifier.Result r = ZbsVerifier.verify(ZbsVerifier.zbsPathFor(jar), sha256(jar), null, sid -> List.of(),
+        ZbsVerifier.Result r = ZbsVerifier.verify(ZbsVerifier.zbsPathFor(jar), sha256(jar), null,
             ZbsVerifier.KeyCache.NONE, fetcher);
         assertTrue(r.unverifiedTransient());
         assertTrue(r.detailedMessage().contains("HTTP 429"), r.detailedMessage());
@@ -213,7 +219,7 @@ class ZbsVerifierTest {
     @Test
     void profileWithoutKey_countsAsInvalid() throws Exception {
         Path jar = signedJar(tmp, "a.jar", AUTHOR, newKey());
-        ZbsVerifier.Result r = ZbsVerifier.verify(ZbsVerifier.zbsPathFor(jar), sha256(jar), null, sid -> List.of(),
+        ZbsVerifier.Result r = ZbsVerifier.verify(ZbsVerifier.zbsPathFor(jar), sha256(jar), null,
             ZbsVerifier.KeyCache.NONE, sid -> SteamHttp.parseProfileKeys("<html>no key here</html>"));
         assertEquals(ZbsVerifier.Kind.ERROR, r.kind());
         assertFalse(r.transientFailure());
@@ -221,40 +227,22 @@ class ZbsVerifierTest {
     }
 
     @Test
-    void tamperedRegistry_isIgnored() throws Exception {
-        Key author = newKey(), reg = newKey();
-        String body = registryBody(reg, AUTHOR, author.pubHex());
-        String tampered = body.replace("\"Tester\"", "\"Tester2\"");
-        assertTrue(AuthorRegistry.verifySignature(body, reg.pubHex(), SigLog.NONE));
-        assertFalse(AuthorRegistry.verifySignature(tampered, reg.pubHex(), SigLog.NONE));
-        AuthorRegistry ignored = AuthorRegistry.fromBody(tampered, reg.pubHex(), SigLog.NONE);
-        assertTrue(ignored.isEmpty());
-        assertTrue(AuthorRegistry.fromBody(body, SigLog.NONE).isEmpty(), "signed with another key than the real one");
-
-        // without the registry, a correctly signed jar has to go to the network: offline it is only "not verified"
-        Path jar = signedJar(tmp, "a.jar", AUTHOR, author);
-        ZbsVerifier.Result r = ZbsVerifier.verify(ZbsVerifier.zbsPathFor(jar), sha256(jar), null, ignored::keysFor,
+    void noCacheAndNoNetwork_isOnlyNotVerified() throws Exception {
+        Path jar = signedJar(tmp, "a.jar", AUTHOR, newKey());
+        ZbsVerifier.Result r = ZbsVerifier.verify(ZbsVerifier.zbsPathFor(jar), sha256(jar), null,
             ZbsVerifier.KeyCache.NONE, null);
+        assertEquals(ZbsVerifier.Kind.ERROR, r.kind());
         assertTrue(r.unverifiedTransient());
-    }
-
-    @Test
-    void bundledRegistry_isTheRepoFileByteForByte_andVerifies() throws Exception {
-        String bundled = AuthorRegistry.readResource(AuthorRegistry.class, SigLog.NONE);
-        assertNotNull(bundled, "krl-core bundles authors.json");
-        assertArrayEquals(Files.readAllBytes(Path.of("..", "..", "authors.json")), bundled.getBytes(StandardCharsets.UTF_8));
-        assertTrue(AuthorRegistry.verifySignature(bundled, SigLog.NONE));
-        assertFalse(AuthorRegistry.bundled(SigLog.NONE).isEmpty());
-        assertTrue(AuthorRegistry.fromBody(bundled.replaceFirst("\"name\":\"", "\"name\":\"X"), SigLog.NONE).isEmpty());
+        assertFalse(r.signatureInvalid());
     }
 
     @Test
     void missingAndMalformedSidecars() throws Exception {
         Path jar = Files.writeString(tmp.resolve("u.jar"), "u");
         assertEquals(ZbsVerifier.Kind.MISSING, ZbsVerifier.verify(ZbsVerifier.zbsPathFor(jar), sha256(jar), null,
-            sid -> List.of(), null, NO_FETCH).kind());
+            null, NO_FETCH).kind());
         Files.writeString(ZbsVerifier.zbsPathFor(jar), "ZBS\nSteamID64:nope\nSignature:00\n");
-        ZbsVerifier.Result r = ZbsVerifier.verify(ZbsVerifier.zbsPathFor(jar), sha256(jar), null, sid -> List.of(), null, NO_FETCH);
+        ZbsVerifier.Result r = ZbsVerifier.verify(ZbsVerifier.zbsPathFor(jar), sha256(jar), null, null, NO_FETCH);
         assertEquals(ZbsVerifier.Kind.INVALID, r.kind());
         assertNull(r.sid());
         assertTrue(r.detailedMessage().contains("Second line must be SteamID64"));

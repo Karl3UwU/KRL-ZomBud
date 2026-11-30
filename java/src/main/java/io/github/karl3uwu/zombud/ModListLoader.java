@@ -269,7 +269,6 @@ final class ModListLoader {
         // inspectJars: one ModCtx per Java mod
         final List<ModCtx> modContexts = new ArrayList<>();
         Map<WorkshopItemID, SteamWorkshop.ItemDetails> workshopDetailsById = Map.of();
-        Map<SteamID64, KnownAuthors.AuthorEntry> knownAuthorsBySteamId = Map.of();
 
         // decide: one Decision per Java mod
         final List<Decision> decisions = new ArrayList<>();
@@ -362,7 +361,6 @@ final class ModListLoader {
         void inspectJars() {
             ModApprovals.ZBSContext zbsCtx = ModApprovals.loadZBSContext(jModInfos.stream().map(JavaModInfo::getWorkshopItemID).toList());
             workshopDetailsById = zbsCtx.workshopDetailsById();
-            knownAuthorsBySteamId = zbsCtx.knownAuthorsBySteamId();
 
             for (int i = 0; i < jModInfos.size(); i++) {
                 JavaModInfo jModInfo = jModInfos.get(i);
@@ -456,7 +454,7 @@ final class ModListLoader {
             JarBatchApprovalProtocol.Entry.ZBSignature zbs = new JarBatchApprovalProtocol.Entry.ZBSignature(
                 flags.hasAll(MF_SIGNED, MF_VALID),
                 authorID,
-                flags.hasAll(MF_SIGNED, MF_VALID) ? ModApprovals.authorDisplayName(authorID, knownAuthorsBySteamId) : ctx.zbsResult().notice(),
+                flags.hasAll(MF_SIGNED, MF_VALID) ? ModApprovals.authorDisplayName(authorID) : ctx.zbsResult().notice(),
                 invalidSig
             );
             // For an invalid signature only a denial or an explicit "load anyway as unsigned" counts.

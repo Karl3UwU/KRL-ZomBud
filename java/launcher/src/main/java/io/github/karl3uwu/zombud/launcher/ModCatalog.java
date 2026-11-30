@@ -16,12 +16,10 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 import io.github.karl3uwu.zombud.core.Approvals;
-import io.github.karl3uwu.zombud.core.AuthorRegistry;
 import io.github.karl3uwu.zombud.core.InstalledMod;
 import io.github.karl3uwu.zombud.core.LoaderConfig;
 import io.github.karl3uwu.zombud.core.ModScanner;
 import io.github.karl3uwu.zombud.core.Resolver;
-import io.github.karl3uwu.zombud.core.SigLog;
 import io.github.karl3uwu.zombud.core.VerifiedKeyCache;
 import io.github.karl3uwu.zombud.core.ZbsVerifier;
 
@@ -55,7 +53,7 @@ public final class ModCatalog {
         // the loader's files live together in ~/.krl_zombud: approvals, config.json, verified_author_keys.json
         this.signatures = approvalsFile != null
             ? JarSignatures.standard(approvalsFile.resolveSibling(VerifiedKeyCache.FILE_NAME), null)
-            : JarSignatures.offline(AuthorRegistry.bundled(JarSignatures.class, SigLog.NONE), ZbsVerifier.KeyCache.NONE);
+            : JarSignatures.offline(ZbsVerifier.KeyCache.NONE);
     }
 
     /** Replaces the signature checker (tests: no network). */
@@ -77,12 +75,16 @@ public final class ModCatalog {
     }
 
     /**
-     * Checks the {@code .zbs} signatures of the resolution's Java jars, so the next {@link #resolve} knows which are
-     * invalid. May use the network (bounded by a hard deadline): call it off the EDT.
+     * Checks the {@code .zbs} signatures of the resolution's Java jars (for Workshop mods, also that the signer is the
+     * item's uploader), so the next {@link #resolve} knows which are invalid. May use the network (bounded by a hard
+     * deadline): call it off the EDT.
      */
     public void verifySignatures(Resolver.Resolution res) {
-        List<Resolver.Jar> jars = new ArrayList<>();
-        for (Resolver.Entry e : res.entries()) jars.addAll(e.jars());
+        List<JarSignatures.Target> jars = new ArrayList<>();
+        for (Resolver.Entry e : res.entries()) {
+            Long workshopId = e.mod() != null ? e.mod().workshopId() : null;
+            for (Resolver.Jar j : e.jars()) jars.add(new JarSignatures.Target(j, workshopId));
+        }
         signatures.verifyAll(jars);
     }
 

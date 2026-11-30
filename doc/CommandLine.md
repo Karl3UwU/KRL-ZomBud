@@ -127,7 +127,7 @@ Selects the UI for Java mod approval dialogs.
 
 ### http_client_timeout
 
-Timeout in seconds for HTTP connections and requests. Applies to all outbound HTTP calls: the Steam Workshop API and Steam profile pages. (The author registry is bundled in the jar and never downloaded.)
+Timeout in seconds for HTTP connections and requests. Applies to all outbound HTTP calls: the Steam Workshop API (ban status and uploader) and Steam profile pages (author signing keys).
 
 | Value | Description |
 |-------|-------------|
@@ -144,7 +144,7 @@ Timeout in seconds for HTTP connections and requests. Applies to all outbound HT
 
 ### http_cache_ttl
 
-Time-to-live in seconds for the in-memory HTTP response cache. Applies to all outbound HTTP calls: the Steam Workshop API and Steam profile pages. (The author registry is bundled in the jar and never downloaded.)
+Time-to-live in seconds for the in-memory HTTP response cache. Applies to all outbound HTTP calls: the Steam Workshop API (ban status and uploader) and Steam profile pages (author signing keys).
 
 | Value | Description |
 |-------|-------------|

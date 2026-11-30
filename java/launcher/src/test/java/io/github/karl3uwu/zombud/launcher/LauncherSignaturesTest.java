@@ -11,21 +11,24 @@ import java.security.MessageDigest;
 import java.security.PrivateKey;
 import java.security.Signature;
 import java.util.Arrays;
+import java.io.IOException;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import io.github.karl3uwu.zombud.core.Approvals;
-import io.github.karl3uwu.zombud.core.AuthorRegistry;
 import io.github.karl3uwu.zombud.core.InstalledMod;
 import io.github.karl3uwu.zombud.core.LoaderConfig;
 import io.github.karl3uwu.zombud.core.ModScanner;
 import io.github.karl3uwu.zombud.core.Resolver;
+import io.github.karl3uwu.zombud.core.SigLog;
+import io.github.karl3uwu.zombud.core.VerifiedKeyCache;
 import io.github.karl3uwu.zombud.core.ZbsVerifier;
 
 /**
@@ -39,13 +42,14 @@ class LauncherSignaturesTest {
     @TempDir
     Path tmp;
 
-    Path user, approvalsFile;
+    Path user, approvalsFile, steamLib;
     PrivateKey priv;
     String pubHex;
 
     @BeforeEach
     void setUp() throws Exception {
         user = tmp.resolve("Zomboid");
+        steamLib = tmp.resolve("Steam");
         approvalsFile = tmp.resolve(".krl_zombud").resolve("mod_approvals.json");
         Files.createDirectories(approvalsFile.getParent());
         KeyPair kp = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
@@ -56,7 +60,17 @@ class LauncherSignaturesTest {
 
     /** A mod with one jar; its .zbs is signed with the author's key, or garbage when {@code goodSignature} is false. */
     Path mod(String id, String content, boolean goodSignature) throws Exception {
-        Path dir = user.resolve("mods").resolve(id).resolve("42");
+        return modIn(user.resolve("mods").resolve(id).resolve("42"), id, content, goodSignature);
+    }
+
+    /** The same, installed from Workshop item {@code workshopId} (a Steam library under tmp). */
+    Path workshopMod(long workshopId, String id, String content, boolean goodSignature) throws Exception {
+        Path dir = steamLib.resolve("steamapps/workshop/content/108600").resolve(Long.toString(workshopId))
+            .resolve("mods").resolve(id).resolve("42");
+        return modIn(dir, id, content, goodSignature);
+    }
+
+    Path modIn(Path dir, String id, String content, boolean goodSignature) throws Exception {
         Files.createDirectories(dir.resolve("media/java"));
         Files.writeString(dir.resolve("mod.info"), "name=" + id + "\nid=" + id + "\njavaJarFile=media/java/" + id + ".jar\n"
             + "javaPkgName=com.example." + id.toLowerCase() + "\nKRLVersionMin=0.1.0-alpha\n");
@@ -76,11 +90,21 @@ class LauncherSignaturesTest {
         return jar;
     }
 
+    /** The author's key, as an earlier successful check left it in verified_author_keys.json. */
+    VerifiedKeyCache knownKey() {
+        VerifiedKeyCache cache = new VerifiedKeyCache(approvalsFile.resolveSibling(VerifiedKeyCache.FILE_NAME), SigLog.NONE);
+        cache.remember(AUTHOR, pubHex);
+        return cache;
+    }
+
+    ModCatalog bare() {
+        Map<String, InstalledMod> installed = ModScanner.scan(ModScanner.roots(user, List.of(steamLib)), "42.22.2", null);
+        return ModCatalog.of(tmp.resolve("KRL"), "42.22.2", "0.1.0-alpha", installed, approvalsFile);
+    }
+
     ModCatalog catalog() {
-        Map<String, InstalledMod> installed = ModScanner.scan(ModScanner.roots(user, List.of()), "42.22.2", null);
-        ModCatalog c = ModCatalog.of(tmp.resolve("KRL"), "42.22.2", "0.1.0-alpha", installed, approvalsFile);
-        AuthorRegistry registry = AuthorRegistry.of(Map.of(AUTHOR, new AuthorRegistry.Author(AUTHOR, "Test Author", List.of(pubHex))));
-        c.setSignatures(JarSignatures.offline(registry, ZbsVerifier.KeyCache.NONE));
+        ModCatalog c = bare();
+        c.setSignatures(JarSignatures.offline(knownKey()));
         return c;
     }
 
@@ -106,7 +130,7 @@ class LauncherSignaturesTest {
         Resolver.Resolution r = checked(catalog(), "Good");
         Resolver.Jar j = jarOf(r, "Good");
         assertEquals(Resolver.SigState.VALID, j.sig().state());
-        assertTrue(j.sig().detail().contains("Test Author"), j.sig().detail());
+        assertEquals("Signed by Steam user " + AUTHOR, j.sig().detail());
         ApprovalPrompt p = ApprovalPrompt.of(r);
         assertEquals(1, p.rows().size());
         assertFalse(p.rows().get(0).invalid());
@@ -179,9 +203,8 @@ class LauncherSignaturesTest {
     @Test
     void unknownAuthorOfflineReadsNotVerifiedAndIsAnOrdinaryRow() throws Exception {
         mod("Other", "other jar", true);
-        Map<String, InstalledMod> installed = ModScanner.scan(ModScanner.roots(user, List.of()), "42.22.2", null);
-        ModCatalog c = ModCatalog.of(tmp.resolve("KRL"), "42.22.2", "0.1.0-alpha", installed, approvalsFile);
-        c.setSignatures(JarSignatures.offline(AuthorRegistry.EMPTY, ZbsVerifier.KeyCache.NONE)); // no key anywhere
+        ModCatalog c = bare();
+        c.setSignatures(JarSignatures.offline(ZbsVerifier.KeyCache.NONE)); // no key anywhere
         Resolver.Resolution r = checked(c, "Other");
         Resolver.Jar j = jarOf(r, "Other");
         assertEquals(Resolver.SigState.UNVERIFIED, j.sig().state());
@@ -211,5 +234,89 @@ class LauncherSignaturesTest {
         String label = ApprovalPrompt.rowLabel(p.rows().get(0));
         assertTrue(label.contains("SIGNATURE INVALID"), label);
         assertTrue(p.intro().contains("Load anyway as unsigned"), p.intro());
+    }
+
+    // ---- Workshop uploader binding (the agent's check, now in the launcher too) -----------------------------------
+
+    static final long ITEM = 3709229404L;
+
+    /** Signatures with the author's key cached, no profile fetch, and {@code lookup} for uploaders. */
+    ModCatalog workshopCatalog(JarSignatures.UploaderLookup lookup) {
+        ModCatalog c = bare();
+        c.setSignatures(new JarSignatures(knownKey(), null, lookup));
+        return c;
+    }
+
+    @Test
+    void workshopJarSignedByTheUploaderIsValid() throws Exception {
+        workshopMod(ITEM, "Ws", "ws jar", true);
+        AtomicInteger calls = new AtomicInteger();
+        ModCatalog c = workshopCatalog(ids -> {
+            calls.incrementAndGet();
+            assertEquals(Set.of(ITEM), Set.copyOf(ids));
+            return Map.of(ITEM, AUTHOR);
+        });
+        Resolver.Jar j = jarOf(checked(c, "Ws"), "Ws");
+        assertEquals(Resolver.SigState.VALID, j.sig().state());
+        assertEquals("Signed by Steam user " + AUTHOR, j.sig().detail());
+        checked(c, "Ws");
+        assertEquals(1, calls.get(), "uploaders and results are kept for the launcher's lifetime");
+    }
+
+    @Test
+    void workshopJarSignedBySomeoneElseThanTheUploaderIsInvalid() throws Exception {
+        workshopMod(ITEM, "Ws", "ws jar", true);
+        ModCatalog c = workshopCatalog(ids -> Map.of(ITEM, AUTHOR + 7));
+        Resolver.Resolution r = checked(c, "Ws");
+        Resolver.Jar j = jarOf(r, "Ws");
+        assertEquals(Resolver.SigState.INVALID, j.sig().state());
+        assertTrue(j.signatureInvalid());
+        assertTrue(j.sig().detail().contains("does not match Workshop item uploader"), j.sig().detail());
+        assertTrue(has(r, "Ws", Resolver.Kind.SIGNATURE_INVALID));
+        assertEquals(1, ApprovalPrompt.of(r).invalidRows().size());
+    }
+
+    @Test
+    void uploaderLookupOfflineSkipsTheBindingAndSaysSo_thenRetries() throws Exception {
+        workshopMod(ITEM, "Ws", "ws jar", true);
+        AtomicInteger calls = new AtomicInteger();
+        ModCatalog c = workshopCatalog(ids -> {
+            if (calls.incrementAndGet() == 1) throw new IOException("Steam request timed out");
+            return Map.of(ITEM, AUTHOR + 7);
+        });
+        Resolver.Jar j = jarOf(checked(c, "Ws"), "Ws");
+        assertEquals(Resolver.SigState.VALID, j.sig().state(), "like the agent: binding skipped, the key still verifies");
+        assertEquals("Signed by Steam user " + AUTHOR + "; " + JarSignatures.UPLOADER_NOT_CHECKED, j.sig().detail());
+        assertFalse(j.signatureInvalid());
+        assertEquals(1, calls.get());
+
+        // the next launch asks again, and now the uploader is known (and isn't the signer)
+        Resolver.Jar again = jarOf(checked(c, "Ws"), "Ws");
+        assertEquals(2, calls.get());
+        assertEquals(Resolver.SigState.INVALID, again.sig().state());
+    }
+
+    @Test
+    void unsignedAndLocalJarsNeedNoUploaderLookup() throws Exception {
+        Path jar = workshopMod(ITEM, "Plain", "plain jar", true);
+        Files.delete(ZbsVerifier.zbsPathFor(jar)); // unsigned Workshop jar
+        mod("Good", "good jar", true);            // signed local jar: no Workshop item
+        ModCatalog c = workshopCatalog(ids -> {
+            throw new AssertionError("no uploader lookup needed for " + ids);
+        });
+        Resolver.Resolution r = checked(c, "Plain", "Good");
+        assertEquals(Resolver.SigState.UNSIGNED, jarOf(r, "Plain").sig().state());
+        assertEquals(Resolver.SigState.VALID, jarOf(r, "Good").sig().state());
+        assertEquals("Signed by Steam user " + AUTHOR, jarOf(r, "Good").sig().detail());
+    }
+
+    @Test
+    void offlineSignaturesSayTheUploaderWasNotChecked() throws Exception {
+        workshopMod(ITEM, "Ws", "ws jar", true);
+        ModCatalog c = bare();
+        c.setSignatures(JarSignatures.offline(knownKey()));
+        Resolver.Jar j = jarOf(checked(c, "Ws"), "Ws");
+        assertEquals(Resolver.SigState.VALID, j.sig().state());
+        assertTrue(j.sig().detail().endsWith(JarSignatures.UPLOADER_NOT_CHECKED), j.sig().detail());
     }
 }

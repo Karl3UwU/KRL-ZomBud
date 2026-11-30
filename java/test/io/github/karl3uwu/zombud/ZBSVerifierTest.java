@@ -23,7 +23,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -37,32 +36,33 @@ class ZBSVerifierTest {
     Path tempDir;
 
     @Test
-    void verify_acceptsValidSignatureFromKnownAuthorKey() throws Exception {
+    void verify_acceptsValidSignatureFromVerifiedKeyCache() throws Exception {
         SignedFixture fixture = signedFixture(AUTHOR_ID);
+        VerifiedAuthorKeys.remember(AUTHOR_ID, fixture.publicKeyHex);
 
         ZBSVerifier.Verification result = ZBSVerifier.verify(
             fixture.jarPath,
             fixture.zbsPath,
             fixture.jarHash,
-            AUTHOR_ID,
-            knownAuthors(AUTHOR_ID, fixture.publicKeyHex)
+            AUTHOR_ID
         );
 
         assertInstanceOf(ZBSVerifier.ValidSignature.class, result);
         assertEquals(AUTHOR_ID, result.sid);
         assertEquals(List.of(fixture.publicKeyHex), result.profileKeys);
+        assertEquals(0, profileHits.get(), "a cached key needs no Steam profile");
     }
 
     @Test
     void verify_rejectsUploaderMismatchBeforeCheckingSignature() throws Exception {
         SignedFixture fixture = signedFixture(AUTHOR_ID);
+        VerifiedAuthorKeys.remember(AUTHOR_ID, fixture.publicKeyHex);
 
         ZBSVerifier.Verification result = ZBSVerifier.verify(
             fixture.jarPath,
             fixture.zbsPath,
             fixture.jarHash,
-            OTHER_ID,
-            knownAuthors(AUTHOR_ID, fixture.publicKeyHex)
+            OTHER_ID
         );
 
         assertInstanceOf(ZBSVerifier.InvalidSignature.class, result);
@@ -73,13 +73,14 @@ class ZBSVerifierTest {
     @Test
     void verify_rejectsTamperedJarHash() throws Exception {
         SignedFixture fixture = signedFixture(AUTHOR_ID);
+        profileStatus = 200; // the author's real key is on their profile
+        profileBody = "<div>JavaModZBS:" + fixture.publicKeyHex + "</div>";
 
         ZBSVerifier.Verification result = ZBSVerifier.verify(
             fixture.jarPath,
             fixture.zbsPath,
             "0".repeat(64),
-            AUTHOR_ID,
-            knownAuthors(AUTHOR_ID, fixture.publicKeyHex)
+            AUTHOR_ID
         );
 
         assertInstanceOf(ZBSVerifier.InvalidSignature.class, result);
@@ -96,8 +97,7 @@ class ZBSVerifierTest {
             jarPath,
             zbsPath,
             sha256Hex(jarPath),
-            AUTHOR_ID,
-            Map.of()
+            AUTHOR_ID
         );
 
         assertInstanceOf(ZBSVerifier.InvalidSignature.class, result);
@@ -160,7 +160,7 @@ class ZBSVerifierTest {
     @Test
     void check_bindsSignatureToWorkshopUploader() throws Exception {
         SignedFixture fixture = signedFixture(AUTHOR_ID);
-        Map<WorkshopItemID, SteamWorkshop.ItemDetails> workshopDetails = workshopDetails(AUTHOR_ID);
+        VerifiedAuthorKeys.remember(AUTHOR_ID, fixture.publicKeyHex);
 
         ZBSVerifier.CheckResult result = ZBSVerifier.check(
             fixture.jarPath,
@@ -168,13 +168,18 @@ class ZBSVerifierTest {
             WORKSHOP_ID,
             true,
             true,
-            workshopDetails,
-            knownAuthors(AUTHOR_ID, fixture.publicKeyHex)
+            workshopDetails(AUTHOR_ID)
         );
 
         assertTrue(result.flags().hasAll(MF_VALID, MF_SIGNED));
         assertEquals(AUTHOR_ID, result.uploaderID());
         assertInstanceOf(ZBSVerifier.ValidSignature.class, result.verification());
+
+        // uploaded by someone else: invalid even though the key is right
+        ZBSVerifier.CheckResult wrong = ZBSVerifier.check(
+            fixture.jarPath, fixture.jarHash, WORKSHOP_ID, true, true, workshopDetails(OTHER_ID));
+        assertInstanceOf(ZBSVerifier.InvalidSignature.class, wrong.verification());
+        assertTrue(ModApprovals.zbsInvalidSignature(wrong));
     }
 
     @Test
@@ -228,7 +233,7 @@ class ZBSVerifierTest {
         VerifiedAuthorKeys.remember(AUTHOR_ID, fixture.publicKeyHex);
 
         ZBSVerifier.CheckResult result = ZBSVerifier.check(
-            fixture.jarPath, fixture.jarHash, WORKSHOP_ID, true, true, workshopDetails(AUTHOR_ID), Map.of());
+            fixture.jarPath, fixture.jarHash, WORKSHOP_ID, true, true, workshopDetails(AUTHOR_ID));
 
         assertTrue(result.flags().hasAll(MF_VALID, MF_SIGNED));
         assertInstanceOf(ZBSVerifier.ValidSignature.class, result.verification());
@@ -241,7 +246,7 @@ class ZBSVerifierTest {
         SignedFixture fixture = signedFixture(AUTHOR_ID);
 
         ZBSVerifier.CheckResult result = ZBSVerifier.check(
-            fixture.jarPath, fixture.jarHash, WORKSHOP_ID, true, true, workshopDetails(AUTHOR_ID), Map.of());
+            fixture.jarPath, fixture.jarHash, WORKSHOP_ID, true, true, workshopDetails(AUTHOR_ID));
 
         assertTrue(result.flags().has(MF_SIGNED));
         assertFalse(result.flags().has(MF_VALID));
@@ -263,7 +268,7 @@ class ZBSVerifierTest {
         VerifiedAuthorKeys.remember(AUTHOR_ID, otherPublicKeyHex());
 
         ZBSVerifier.CheckResult result = ZBSVerifier.check(
-            fixture.jarPath, fixture.jarHash, WORKSHOP_ID, true, true, workshopDetails(AUTHOR_ID), Map.of());
+            fixture.jarPath, fixture.jarHash, WORKSHOP_ID, true, true, workshopDetails(AUTHOR_ID));
 
         assertInstanceOf(ZBSVerifier.InvalidSignature.class, result.verification());
         assertFalse(result.flags().has(MF_VALID));
@@ -277,7 +282,7 @@ class ZBSVerifierTest {
         VerifiedAuthorKeys.remember(AUTHOR_ID, fixture.publicKeyHex);
 
         ZBSVerifier.Verification v = ZBSVerifier.verify(
-            fixture.jarPath, fixture.zbsPath, "0".repeat(64), AUTHOR_ID, Map.of());
+            fixture.jarPath, fixture.zbsPath, "0".repeat(64), AUTHOR_ID);
 
         assertInstanceOf(ZBSVerifier.InvalidSignature.class, v);
     }
@@ -290,14 +295,14 @@ class ZBSVerifierTest {
         // Profile reachable but carries a key that does not match: invalid, nothing cached.
         profileStatus = 200;
         profileBody = "<div>JavaModZBS:" + otherPublicKeyHex() + "</div>";
-        ZBSVerifier.Verification bad = ZBSVerifier.verify(fixture.jarPath, fixture.zbsPath, fixture.jarHash, AUTHOR_ID, Map.of());
+        ZBSVerifier.Verification bad = ZBSVerifier.verify(fixture.jarPath, fixture.zbsPath, fixture.jarHash, AUTHOR_ID);
         assertInstanceOf(ZBSVerifier.InvalidSignature.class, bad);
         assertFalse(Files.exists(cacheFile));
 
         // Correct key on the profile (new URL, so the HTTP response cache doesn't answer): valid and cached.
         SteamWorkshop.profileBaseUrl = SteamWorkshop.profileBaseUrl + "v2/";
         profileBody = "<div>JavaModZBS:" + fixture.publicKeyHex + "</div>";
-        ZBSVerifier.Verification good = ZBSVerifier.verify(fixture.jarPath, fixture.zbsPath, fixture.jarHash, AUTHOR_ID, Map.of());
+        ZBSVerifier.Verification good = ZBSVerifier.verify(fixture.jarPath, fixture.zbsPath, fixture.jarHash, AUTHOR_ID);
         assertInstanceOf(ZBSVerifier.ValidSignature.class, good);
         assertTrue(Files.exists(cacheFile));
         assertTrue(Files.readString(cacheFile).contains(fixture.publicKeyHex));
@@ -308,10 +313,18 @@ class ZBSVerifierTest {
     }
 
     @Test
-    void knownAuthorKeyVerify_doesNotWriteCache() throws Exception {
+    void profileWithoutKey_isInvalidAndBlocked_andNothingCached() throws Exception {
         SignedFixture fixture = signedFixture(AUTHOR_ID);
-        ZBSVerifier.verify(fixture.jarPath, fixture.zbsPath, fixture.jarHash, AUTHOR_ID,
-            knownAuthors(AUTHOR_ID, fixture.publicKeyHex));
+        profileStatus = 200;
+        profileBody = "<div>no key here</div>";
+
+        ZBSVerifier.CheckResult result = ZBSVerifier.check(
+            fixture.jarPath, fixture.jarHash, WORKSHOP_ID, true, true, workshopDetails(AUTHOR_ID));
+
+        ZBSVerifier.VerificationError err = assertInstanceOf(ZBSVerifier.VerificationError.class, result.verification());
+        assertFalse(err.transientFailure);
+        assertTrue(ModApprovals.zbsInvalidSignature(result));
+        assertTrue(ModApprovals.zbsBlocked(result));
         assertFalse(Files.exists(VerifiedAuthorKeys.pathOverride));
     }
 
@@ -367,16 +380,6 @@ class ZBSVerifierTest {
         Path jar = tempDir.resolve("test-" + Math.abs(content.hashCode()) + ".jar");
         Files.writeString(jar, content, StandardCharsets.UTF_8);
         return jar;
-    }
-
-    private static Map<SteamID64, KnownAuthors.AuthorEntry> knownAuthors(SteamID64 sid, String publicKeyHex) {
-        KnownAuthors.AuthorEntry author = new KnownAuthors.AuthorEntry();
-        author.id = sid;
-        author.name = "Test Author";
-        author.keys = List.of(publicKeyHex);
-        Map<SteamID64, KnownAuthors.AuthorEntry> authors = new LinkedHashMap<>();
-        authors.put(sid, author);
-        return authors;
     }
 
     private static Map<WorkshopItemID, SteamWorkshop.ItemDetails> workshopDetails(SteamID64 uploaderID) {

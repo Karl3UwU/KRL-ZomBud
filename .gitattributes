@@ -8,9 +8,6 @@ gradlew          text eol=lf
 *.cmd            text eol=crlf
 
 # Byte-exact content: never convert line endings.
-# authors.json is Ed25519-signed over its exact bytes.
-authors.json     -text
-authors/**       -text
 # Installer test fixtures reproduce real launcher files, including their original line endings.
 installer/testdata/** -text
 

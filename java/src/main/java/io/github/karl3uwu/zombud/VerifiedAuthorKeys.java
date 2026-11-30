@@ -30,7 +30,7 @@ final class VerifiedAuthorKeys {
     /** The cache for the current path (re-created when the path changes). */
     static synchronized VerifiedKeyCache cache() {
         Path p = jsonPath();
-        if (cached == null || !cached.file().equals(p)) cached = new VerifiedKeyCache(p, KnownAuthors.LOG);
+        if (cached == null || !cached.file().equals(p)) cached = new VerifiedKeyCache(p, SteamWorkshop.LOG);
         return cached;
     }
 

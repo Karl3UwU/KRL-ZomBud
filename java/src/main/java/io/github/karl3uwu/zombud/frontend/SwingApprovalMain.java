@@ -2,10 +2,8 @@ package io.github.karl3uwu.zombud.frontend;
 
 import static io.github.karl3uwu.zombud.ModFlags.MF_PERSIST;
 import static io.github.karl3uwu.zombud.ModFlags.MF_TRUST_AUTHOR;
-import static io.github.karl3uwu.zombud.SteamWorkshop.SteamID64;
 
 import io.github.karl3uwu.zombud.JarBatchApprovalProtocol;
-import io.github.karl3uwu.zombud.KnownAuthors;
 import io.github.karl3uwu.zombud.SteamWorkshop;
 import io.github.karl3uwu.zombud.Utils;
 
@@ -112,9 +110,7 @@ public final class SwingApprovalMain {
                 return;
             }
 
-            // Author column: SteamID64 → label via KnownAuthors (the authors.json bundled in the jar).
-            final Map<SteamID64, String> steamIdToDisplayName = KnownAuthors.loadSteamIdToDisplayName();
-            SwingUtilities.invokeLater(() -> showDialog(entries, resp, steamIdToDisplayName));
+            SwingUtilities.invokeLater(() -> showDialog(entries, resp));
         } catch (Exception e) {
             e.printStackTrace(System.err);
             System.exit(2);
@@ -131,8 +127,7 @@ public final class SwingApprovalMain {
 
     private static void showDialog(
         List<JarBatchApprovalProtocol.Entry> entries,
-        Path resp,
-        Map<SteamID64, String> steamIdToDisplayName
+        Path resp
     ) {
         final Set<String> authorsWithBannedMods = new HashSet<>();
         for (JarBatchApprovalProtocol.Entry e : entries) {
@@ -273,16 +268,10 @@ public final class SwingApprovalMain {
             String zbsSteamId = e.zbs.authorSteamId() != null ? e.zbs.authorSteamId().toString() : "";
             if (zbsYes && !zbsSteamId.isEmpty()) {
                 String profileUrl = SteamWorkshop.authorWorkshopUrl(e.zbs.authorSteamId());
-                String resolved = steamIdToDisplayName != null
-                    ? steamIdToDisplayName.get(e.zbs.authorSteamId())
-                    : null;
-                String linkText = !Utils.isBlank(resolved) ? resolved : zbsSteamId;
+                // the signer's SteamID64 (no author name registry), linking to their Workshop page
                 JLabel linkLab = new JLabel(
-                    "<html><a href=\"" + profileUrl + "\">" + escapeHtml(linkText) + "</a></html>");
+                    "<html><a href=\"" + profileUrl + "\">" + escapeHtml(zbsSteamId) + "</a></html>");
                 linkLab.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-                if (!zbsSteamId.equals(linkText)) {
-                    linkLab.setToolTipText(zbsSteamId);
-                }
                 linkLab.addMouseListener(new MouseAdapter() {
                     @Override
                     public void mouseClicked(MouseEvent ev) {

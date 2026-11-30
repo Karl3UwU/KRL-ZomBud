@@ -113,6 +113,11 @@ your own namespace (`"MyMod"`). KRL ZomBud doesn't create a `ZombieBuddy` global
 
 ## Removed
 
+- **The author registry.** ZombieBuddy's signed `authors.json` list of known authors and keys is not used. A
+  signature's key is read only from the signer's Steam profile (`JavaModZBS:<64 hex key>`), with keys that verified
+  before cached locally, and a Workshop mod must be signed by the account that uploaded it. If you were listed in the
+  registry instead of publishing your key, put `JavaModZBS:<key>` on your Steam profile and sign with your uploader
+  account. Existing `.zbs` files keep working; nothing about the file format changed (see [ModSigning.md](ModSigning.md)).
 - **2.x annotation compatibility.** ZombieBuddy 3.x rewrote references to the 2.x `me.zed_0xff.zombie_buddy.Patch`
   when loading a jar. KRL ZomBud has no such step.
 - **Loader internals.** `Loader.getInstrumentation()`, `LoaderContext.instrumentation()`, `LoaderContext.argument()`,

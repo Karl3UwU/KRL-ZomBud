@@ -60,8 +60,11 @@ single explicit `LoaderContext`, and everything a mod can touch lives in `api`.
    Mixin spike before committing.*
 4. **Resolve Java mods at launch.** Read the enabled mod list at startup so every patch is applied as its class
    first loads (no retransformation). Changing Java mods then needs a game restart, as in Fabric. *Recommended: yes.*
-5. **Trust model.** Replace the hand-maintained author registry with signatures bound to the Workshop uploader through
-   Steam's API, plus per-hash approvals. Decide whether unsigned mods stay allowed by default.
+5. **Trust model.** *Decided (2026-11-30): no central author registry.* A signature must come from the Workshop
+   uploader (checked through Steam's API), the key comes from the author's Steam profile, keys that verified before are
+   cached locally, and approvals stay per exact jar hash. ZombieBuddy's registry was dropped: a listed author can still
+   go rogue or be compromised, so a list gives false security. Unsigned mods stay allowed by default (through the
+   approval prompt); "Trust this author" stays as the user's own choice.
 6. **CI without the proprietary game jar.** The game jar can't be committed or downloaded in public CI.
    - *Decided: no self-hosted runner.* The maintainer's PC is a personal machine, not build infrastructure.
    - For now, CI builds the native shim and the installer and checks the Gradle setup. The Java compile and the test

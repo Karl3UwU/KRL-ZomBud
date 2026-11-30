@@ -23,12 +23,6 @@ dependencies {
     testImplementation 'com.networknt:json-schema-validator:1.5.9'
 }
 
-// The signed known-authors registry, bundled byte-for-byte (no filtering) so the agent jar and the launcher jar both
-// carry the same copy; AuthorRegistry verifies its signature at runtime. authors.json is never modified by the build.
-processResources {
-    from(rootProject.file('../authors.json'))
-}
-
 tasks.named('test', Test) {
     useJUnitPlatform()
     // the repo's schema/ folder (session-v1.schema.json and examples/), read by SessionSchemaTest

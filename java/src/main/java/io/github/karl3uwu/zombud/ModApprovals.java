@@ -70,8 +70,7 @@ final class ModApprovals {
     // ---- ZBS -----------------------------------------------------------------------------------------------
 
     record ZBSContext(
-        Map<WorkshopItemID, SteamWorkshop.ItemDetails> workshopDetailsById,
-        Map<SteamID64, KnownAuthors.AuthorEntry> knownAuthorsBySteamId
+        Map<WorkshopItemID, SteamWorkshop.ItemDetails> workshopDetailsById
     ) {}
 
     static ZBSContext loadZBSContext(Iterable<WorkshopItemID> workshopIds) {
@@ -79,7 +78,7 @@ final class ModApprovals {
         for (WorkshopItemID id : workshopIds) {
             if (id != null) ids.add(id);
         }
-        return new ZBSContext(SteamWorkshop.fetchItemDetails(ids), KnownAuthors.loadAuthors());
+        return new ZBSContext(SteamWorkshop.fetchItemDetails(ids));
     }
 
     /**
@@ -94,7 +93,7 @@ final class ModApprovals {
         }
         boolean allowAll = !zbsSignatureChecksEnabled();
         ZBSVerifier.CheckResult r = ZBSVerifier.check(jarPath, hash, workshopItemId, workshopItemId != null,
-            allowAll || LoaderContext.current().allowUnsignedMods, ctx.workshopDetailsById(), ctx.knownAuthorsBySteamId());
+            allowAll || LoaderContext.current().allowUnsignedMods, ctx.workshopDetailsById());
         if (allowAll && !zbsInvalidSignature(r)) {
             return ZBSVerifier.CheckResult.DISABLED;
         }
@@ -108,9 +107,8 @@ final class ModApprovals {
      */
     static ZBSContext loadZBSContextForSignatures(Iterable<WorkshopItemID> workshopIds) {
         if (!zbsSignatureChecksEnabled()) {
-            // allow-all only looks for invalid signatures; the bundled registry keeps registry authors from being
-            // checked against their Steam profile (which may carry no key) and so wrongly reading as invalid.
-            return new ZBSContext(Map.of(), KnownAuthors.loadAuthors());
+            // allow-all only looks for invalid signatures (verified-key cache, then the author's Steam profile)
+            return new ZBSContext(Map.of());
         }
         return loadZBSContext(workshopIds);
     }
@@ -478,11 +476,8 @@ final class ModApprovals {
         }
     }
 
-    static String authorDisplayName(SteamID64 sid, Map<SteamID64, KnownAuthors.AuthorEntry> knownAuthors) {
-        if (sid == null) {
-            return "";
-        }
-        KnownAuthors.AuthorEntry known = knownAuthors != null ? knownAuthors.get(sid) : null;
-        return known != null && !Utils.isBlank(known.name) ? known.name : sid.toString();
+    /** The signer as shown in the approval UI: the SteamID64 (there is no author name registry). */
+    static String authorDisplayName(SteamID64 sid) {
+        return sid == null ? "" : sid.toString();
     }
 }
