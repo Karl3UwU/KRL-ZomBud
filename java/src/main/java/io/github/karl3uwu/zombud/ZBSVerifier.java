@@ -14,9 +14,10 @@ import io.github.karl3uwu.zombud.core.ZbsVerifier;
 
 /**
  * Verifies {@code .jar.zbs} sidecars signed with Ed25519 (see ZModUnbork Gradle {@code signJarZBS}). The verification
- * itself (parsing, Ed25519, registry, verified-key cache, Steam profile lookup) is krl-core's {@link ZbsVerifier},
- * shared with the launcher; this class adds the loader policy (unsigned mods, Workshop uploader binding, UI notices,
- * block reasons) and keeps the agent's result types.
+ * itself (parsing, Ed25519, verified-key cache, Steam profile lookup, uploader binding) is krl-core's
+ * {@link ZbsVerifier}, shared with the launcher; this class adds the loader policy (unsigned mods, UI notices, block
+ * reasons) and keeps the agent's result types. There is no author registry: keys come from the verified-key cache or
+ * the author's Steam profile.
  */
 public final class ZBSVerifier {
 
@@ -68,18 +69,6 @@ public final class ZBSVerifier {
             boolean allowUnsignedMods,
             Map<WorkshopItemID, SteamWorkshop.ItemDetails> workshopDetailsById
     ) {
-        return check(jarPath, jarHash, workshopItemId, steamModeEnabled, allowUnsignedMods, workshopDetailsById, null);
-    }
-
-    public static CheckResult check(
-            Path jarPath,
-            String jarHash,
-            WorkshopItemID workshopItemId,
-            boolean steamModeEnabled,
-            boolean allowUnsignedMods,
-            Map<WorkshopItemID, SteamWorkshop.ItemDetails> workshopDetailsById,
-            Map<SteamID64, KnownAuthors.AuthorEntry> knownAuthors
-    ) {
         SteamID64 uploaderID = steamModeEnabled ? SteamWorkshop.getUploaderID(workshopItemId, workshopDetailsById) : null;
         Path zbsPath = jarPath.resolveSibling(jarPath.getFileName().toString() + ".zbs");
 
@@ -89,7 +78,7 @@ public final class ZBSVerifier {
                 : CheckResult.missingNotAllowed(uploaderID);
         }
 
-        Verification zbs = verify(jarPath, zbsPath, jarHash, uploaderID, knownAuthors);
+        Verification zbs = verify(jarPath, zbsPath, jarHash, uploaderID);
 
         boolean valid = zbs instanceof ValidSignature;
         String notice = noticeForUi(zbs);
@@ -131,15 +120,6 @@ public final class ZBSVerifier {
         return verify(jarPath, zbsPath, jarSha256Hex, null);
     }
 
-    public static Verification verify(
-        Path jarPath,
-        Path zbsPath,
-        String jarSha256Hex,
-        SteamID64 uploaderID
-    ) {
-        return verify(jarPath, zbsPath, jarSha256Hex, uploaderID, Collections.emptyMap());
-    }
-
     /**
      * @param uploaderID Workshop item {@code creator} (SteamID64) when the mod is installed from the Workshop content path;
      *        {@code null} to skip uploader binding (e.g. no workshop id in path).
@@ -148,24 +128,16 @@ public final class ZBSVerifier {
         Path jarPath,
         Path zbsPath,
         String jarSha256Hex,
-        SteamID64 uploaderID,
-        Map<SteamID64, KnownAuthors.AuthorEntry> knownAuthors
+        SteamID64 uploaderID
     ) {
         // The logic lives in krl-core (shared with the launcher); this adapts the agent's types.
         ZbsVerifier.Result r = ZbsVerifier.verify(
             zbsPath,
             jarSha256Hex,
             uploaderID != null ? uploaderID.value() : null,
-            sid -> registryKeys(sid, knownAuthors),
             VerifiedAuthorKeys.cache(),
             sid -> SteamWorkshop.fetchProfileKeys(new SteamID64(sid)));
         return fromCore(r);
-    }
-
-    private static List<String> registryKeys(long sid, Map<SteamID64, KnownAuthors.AuthorEntry> knownAuthors) {
-        if (knownAuthors == null) return Collections.emptyList();
-        KnownAuthors.AuthorEntry author = knownAuthors.get(new SteamID64(sid));
-        return author == null || author.keys == null ? Collections.emptyList() : author.keys;
     }
 
     /** krl-core's result as the agent's {@link Verification} (same classes, messages and keys). */

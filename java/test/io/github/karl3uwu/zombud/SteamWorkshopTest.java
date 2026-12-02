@@ -115,7 +115,7 @@ class SteamWorkshopTest {
         Files.writeString(zbs, "ZBS\nSteamID64:" + sid.value() + "\nSignature:" + "ab".repeat(64) + "\n");
 
         long t0 = System.nanoTime();
-        ZBSVerifier.Verification v = ZBSVerifier.verify(jar, zbs, "0".repeat(64), sid, Map.of());
+        ZBSVerifier.Verification v = ZBSVerifier.verify(jar, zbs, "0".repeat(64), sid);
         long elapsedMs = (System.nanoTime() - t0) / 1_000_000;
 
         assertTrue(elapsedMs < MAX_ELAPSED_MS, "took " + elapsedMs + " ms");

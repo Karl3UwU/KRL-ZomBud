@@ -6,9 +6,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.function.LongFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -22,9 +22,10 @@ import java.util.regex.Pattern;
  * Signature:&lt;128 hex&gt;      over "ZBS:" + steamId + ":" + lowercase sha256 of the jar
  * </pre>
  *
- * <p>Where the author's key comes from, in order: the bundled registry (when the author is in it, only its keys
- * count), keys that verified this author's jars before ({@link KeyCache}), then the author's Steam profile
- * ({@link KeyFetcher}). A key from the profile that verifies is remembered in the cache.
+ * <p>There is no central author registry. Where the author's key comes from, in order: keys that verified this
+ * author's jars before ({@link KeyCache}, {@code verified_author_keys.json}), then the author's Steam profile
+ * ({@code JavaModZBS:<64 hex>}, {@link KeyFetcher}). A key from the profile that verifies is remembered in the cache.
+ * For a Workshop mod whose uploader is known, the signer must be that uploader.
  */
 public final class ZbsVerifier {
     private ZbsVerifier() {}
@@ -160,10 +161,10 @@ public final class ZbsVerifier {
      * @param zbsPath      the sidecar (missing: {@link Kind#MISSING})
      * @param jarSha256Hex the jar's SHA-256 (any case)
      * @param uploaderId   the Workshop item's uploader when known; the signer must be them. Null skips the check.
-     * @param registryKeys SteamID64 to the registry's keys for that author (empty list: not in the registry)
+     * @param cache        keys that verified this author before (null: none)
+     * @param fetcher      the author's Steam profile keys (null: no network, counts as a temporary failure)
      */
-    public static Result verify(Path zbsPath, String jarSha256Hex, Long uploaderId, LongFunction<List<String>> registryKeys,
-                                KeyCache cache, KeyFetcher fetcher) {
+    public static Result verify(Path zbsPath, String jarSha256Hex, Long uploaderId, KeyCache cache, KeyFetcher fetcher) {
         if (zbsPath == null || !Files.isRegularFile(zbsPath)) {
             return Result.missing("Missing .zbs file next to JAR: " + zbsPath);
         }
@@ -180,13 +181,8 @@ public final class ZbsVerifier {
         byte[] msg = canonicalMessage(sid, jarSha256Hex);
         if (cache == null) cache = KeyCache.NONE;
 
-        List<String> known = registryKeys == null ? List.of() : AuthorRegistry.normalizeKeys(registryKeys.apply(sid));
-        if (!known.isEmpty()) {
-            return verifyWithKeys(sid, p.signature(), msg, known, "known authors list", null);
-        }
-
         // Keys that verified a jar from this author before: lets signed mods load offline / under Steam 429.
-        List<String> cached = cache.get(sid);
+        List<String> cached = normalizeKeys(cache.get(sid));
         if (!cached.isEmpty()) {
             Result r = verifyWithKeys(sid, p.signature(), msg, cached, "verified key cache", null);
             if (r.valid()) return r;
@@ -209,7 +205,17 @@ public final class ZbsVerifier {
             return Result.error(sid, "Could not find JavaModZBS:<64 hex> on Steam profile — add it to your profile summary.",
                 List.of(), false);
         }
-        return verifyWithKeys(sid, p.signature(), msg, profile, "Steam profile", cache);
+        return verifyWithKeys(sid, p.signature(), msg, normalizeKeys(profile), "Steam profile", cache);
+    }
+
+    /** Trimmed, lower case, without duplicates or blanks. */
+    static List<String> normalizeKeys(List<String> raw) {
+        if (raw == null || raw.isEmpty()) return List.of();
+        LinkedHashSet<String> keys = new LinkedHashSet<>();
+        for (String k : raw) {
+            if (k != null && !k.trim().isEmpty()) keys.add(k.trim().toLowerCase(Locale.ROOT));
+        }
+        return List.copyOf(keys);
     }
 
     /** Ed25519-verifies {@code msg} against each key; on success records the matching key in {@code remember}. */

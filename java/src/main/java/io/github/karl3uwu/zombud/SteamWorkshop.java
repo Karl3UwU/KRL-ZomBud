@@ -1,8 +1,6 @@
 package io.github.karl3uwu.zombud;
 
 import java.io.IOException;
-import java.net.URI;
-import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -15,18 +13,29 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.Map;
 import java.util.Set;
 
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
-import com.google.gson.JsonPrimitive;
-
+import io.github.karl3uwu.zombud.core.SigLog;
 import io.github.karl3uwu.zombud.core.SteamHttp;
+import io.github.karl3uwu.zombud.core.WorkshopDetails;
 
 /**
- * Steam Workshop API client for fetching mod details and ban status.
+ * The agent's Steam access: Workshop item details (ban status, uploader) through krl-core's {@link WorkshopDetails}
+ * (the launcher uses the same code), author profile keys through {@link SteamHttp}, and an in-memory response cache.
  */
 public final class SteamWorkshop {
     public static final String PZ_APP_ID = "108600";
+
+    /** The agent's logger, for the Steam and signature code in krl-core. */
+    static final SigLog LOG = new SigLog() {
+        @Override
+        public void info(String message) {
+            Logger.info(message);
+        }
+
+        @Override
+        public void warn(String message) {
+            Logger.warn(message);
+        }
+    };
 
     /** Strongly-typed Steam account id. */
     public static record SteamID64(long value) {
@@ -55,8 +64,7 @@ public final class SteamWorkshop {
             : "";
     }
 
-    private static final String STEAM_GET_PUBLISHED_FILE_DETAILS_URL = "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/";
-    private static final int BATCH_SIZE = 100;
+    private static final int BATCH_SIZE = WorkshopDetails.BATCH_SIZE;
     public  static final int DEFAULT_TIMEOUT = 5;
 
     private record CachedResponse(String body, long expireAt) {
@@ -94,7 +102,7 @@ public final class SteamWorkshop {
     static volatile Duration maxRetryWait = Duration.ofSeconds(3);
 
     /** Base URL for GetPublishedFileDetails; package-visible for tests. */
-    static volatile String publishedFileDetailsUrl = STEAM_GET_PUBLISHED_FILE_DETAILS_URL;
+    static volatile String publishedFileDetailsUrl = WorkshopDetails.DEFAULT_URL;
 
     /** Base URL for fetching author profile pages (key lookup); package-visible for tests. */
     static volatile String profileBaseUrl = "https://steamcommunity.com/profiles/";
@@ -129,7 +137,7 @@ public final class SteamWorkshop {
     /** {@link #sendBounded} plus one retry on HTTP 429/503 within {@link #maxRetryWait} (krl-core's {@link SteamHttp}). */
     static HttpResponse<String> sendWithRetry(HttpRequest req, HttpResponse.BodyHandler<String> handler)
             throws IOException, InterruptedException {
-        return SteamHttp.sendWithRetry(http(), req, handler, requestDeadline, maxRetryWait, KnownAuthors.LOG);
+        return SteamHttp.sendWithRetry(http(), req, handler, requestDeadline, maxRetryWait, LOG);
     }
 
     /**
@@ -140,7 +148,7 @@ public final class SteamWorkshop {
         String url = profileFetchUrl(sid);
         String body = getCachedBody(url, "");
         if (body == null) {
-            body = SteamHttp.fetchProfile(http(), url, HTTP_TIMEOUT, requestDeadline, maxRetryWait, KnownAuthors.LOG);
+            body = SteamHttp.fetchProfile(http(), url, HTTP_TIMEOUT, requestDeadline, maxRetryWait, LOG);
             putCachedBody(url, "", body);
         }
         return SteamHttp.parseProfileKeys(body);
@@ -195,65 +203,38 @@ public final class SteamWorkshop {
         List<WorkshopItemID> chunk,
         Map<WorkshopItemID, ItemDetails> out
     ) throws Exception {
-        StringBuilder bodySb = new StringBuilder();
-        bodySb.append("itemcount=").append(chunk.size());
-        for (int i = 0; i < chunk.size(); i++) {
-            bodySb.append("&publishedfileids[").append(i).append("]=")
-                .append(URLEncoder.encode(Long.toString(chunk.get(i).value()), java.nio.charset.StandardCharsets.UTF_8));
-        }
-        String requestBody = bodySb.toString();
+        List<Long> ids = new ArrayList<>(chunk.size());
+        for (WorkshopItemID id : chunk) ids.add(id.value());
+        String requestBody = WorkshopDetails.requestBody(ids);
         String url = publishedFileDetailsUrl;
         String responseBody = getCachedBody(url, requestBody);
-        if (responseBody == null) {
-            HttpRequest req = HttpRequest.newBuilder()
-                .uri(URI.create(url))
-                .timeout(HTTP_TIMEOUT)
-                .header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-                .POST(HttpRequest.BodyPublishers.ofString(requestBody))
-                .build();
-            HttpResponse<String> resp = sendWithRetry(req, HttpResponse.BodyHandlers.ofString());
+        boolean fromCache = responseBody != null;
+        if (!fromCache) {
+            HttpResponse<String> resp = WorkshopDetails.post(http(), url, requestBody, HTTP_TIMEOUT, requestDeadline,
+                maxRetryWait, LOG);
             if (resp.statusCode() != 200) {
                 setUnknownDetails(out, new HashSet<>(chunk),
                     "Steam API request failed (HTTP " + resp.statusCode() + ")");
                 return;
             }
             responseBody = resp.body();
-            putCachedBody(url, requestBody, responseBody);
         }
-        JsonElement root = JsonParser.parseString(responseBody);
-        JsonElement response = root != null && root.isJsonObject() ? root.getAsJsonObject().get("response") : null;
-        JsonElement details = (response != null && response.isJsonObject())
-            ? response.getAsJsonObject().get("publishedfiledetails")
-            : null;
-        if (details == null || !details.isJsonArray()) {
-            setUnknownDetails(out, new HashSet<>(chunk), "Steam API response missing publishedfiledetails");
+        Map<Long, WorkshopDetails.Item> items;
+        try {
+            items = WorkshopDetails.parse(responseBody);
+        } catch (IOException e) {
+            setUnknownDetails(out, new HashSet<>(chunk), e.getMessage());
             return;
         }
-        Set<WorkshopItemID> seen = new HashSet<>();
-        for (JsonElement it : details.getAsJsonArray()) {
-            if (it == null || !it.isJsonObject()) continue;
-            JsonObject itObj = it.getAsJsonObject();
-            WorkshopItemID id = parsePublishedFileId(itObj.get("publishedfileid"));
-            if (id == null) continue;
-            seen.add(id);
-            int banned = 0;
-            JsonElement bannedJson = itObj.get("banned");
-            if (bannedJson != null && bannedJson.isJsonPrimitive() && bannedJson.getAsJsonPrimitive().isNumber()) {
-                banned = bannedJson.getAsInt();
-            }
-            String reason = "";
-            JsonElement banReasonJson = itObj.get("ban_reason");
-            if (banReasonJson != null && banReasonJson.isJsonPrimitive() && banReasonJson.getAsJsonPrimitive().isString()) {
-                reason = banReasonJson.getAsString();
-            }
-            SteamID64 creator = parseCreatorSteamId64(it);
-            out.put(id, new ItemDetails(
-                new BanInfo(banned != 0, reason),
-                creator
+        if (!fromCache) putCachedBody(url, requestBody, responseBody);
+        for (WorkshopDetails.Item it : items.values()) {
+            out.put(new WorkshopItemID(it.id()), new ItemDetails(
+                new BanInfo(it.banned(), it.banReason()),
+                it.creator() != null ? new SteamID64(it.creator()) : null
             ));
         }
         for (WorkshopItemID id : chunk) {
-            if (!seen.contains(id) && !out.containsKey(id)) {
+            if (!out.containsKey(id)) {
                 out.put(id, new ItemDetails(
                     new BanInfo(null, "Steam API response missing mod id"),
                     null
@@ -271,43 +252,6 @@ public final class SteamWorkshop {
             if (id == null) continue;
             out.put(id, new ItemDetails(new BanInfo(null, reason), null));
         }
-    }
-
-    private static WorkshopItemID parsePublishedFileId(JsonElement idJson) {
-        if (idJson == null || idJson.isJsonNull()) return null;
-        if (!idJson.isJsonPrimitive()) return null;
-        JsonPrimitive p = idJson.getAsJsonPrimitive();
-        if (p.isString()) {
-            try {
-                return new WorkshopItemID(Long.parseLong(p.getAsString().trim()));
-            } catch (Exception e) {
-                return null;
-            }
-        }
-        if (p.isNumber()) {
-            try {
-                return new WorkshopItemID(p.getAsLong());
-            } catch (Exception e) {
-                return null;
-            }
-        }
-        return null;
-    }
-
-    private static SteamID64 parseCreatorSteamId64(JsonElement item) {
-        if (item == null || !item.isJsonObject()) return null;
-        JsonElement cj = item.getAsJsonObject().get("creator");
-        if (cj == null || cj.isJsonNull()) return null;
-        if (!cj.isJsonPrimitive()) return null;
-        JsonPrimitive p = cj.getAsJsonPrimitive();
-        if (p.isString()) {
-            String s = p.getAsString().trim();
-            return s.isEmpty() ? null : new SteamID64(Long.parseLong(s));
-        }
-        if (p.isNumber()) {
-            return new SteamID64(p.getAsLong());
-        }
-        return null;
     }
 
     /**

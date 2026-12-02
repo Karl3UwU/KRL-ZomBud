@@ -23,6 +23,7 @@ import java.util.regex.Pattern;
 /**
  * Bounded HTTP to Steam, shared by the agent ({@code SteamWorkshop}) and the launcher: HTTP/1.1 only, a hard overall
  * deadline per exchange, one retry on HTTP 429/503, and the author profile key lookup ({@code JavaModZBS:<64 hex>}).
+ * Workshop item details (uploader, ban) are in {@link WorkshopDetails}.
  */
 public final class SteamHttp {
     private SteamHttp() {}
